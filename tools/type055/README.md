@@ -1,0 +1,68 @@
+# Type 055 Destroyer mod tooling
+
+`data/Mods/Type055` is a mod-only addition (no engine changes) that adds the
+Type 055 guided-missile destroyer (`T055`) as a late-game naval unit for every
+house. It layers `t055-data.ini` / `t055-graphics.ini` onto retail
+`rulesmd.ini` / `artmd.ini` through `[$Include]` roots and requires Ares for the
+all-house `Prerequisite.Lists`.
+
+## Regenerate the art
+
+Art is fully procedural (Blender 5.3.1, no external images or fonts):
+
+```powershell
+& 'E:\blender-5.3.1-windows-x64\blender.exe' -b --factory-startup --python tools/type055/build_art.py -- --out data/Mods/Type055
+```
+
+This writes `T055.glb` (nodes `body`, `turret`, `barrel`, `shadow`; embedded
+512×512 base-colour atlas), `T055.mask.png` and `T055ICON.png` (120×96 cameo).
+The build is deterministic: regenerating into another folder yields identical
+SHA-256 hashes. Add `--preview <file.png>` for a 960×720 render plus top-down
+and 60×48 inspection images next to it.
+
+## Validate
+
+```powershell
+python tools/type055/validate.py data/Mods/Type055
+```
+
+Pure stdlib; checks the manifest, INI structure/cross-references/strings, GLB
+structure and budgets, node names and bounds, scaling (`ModelSize=340`,
+`TurretOffset=68`, FLH), mask and cameo pixels, and the triangle budget.
+
+To prove deterministic regeneration:
+
+```powershell
+& 'E:\blender-5.3.1-windows-x64\blender.exe' -b --factory-startup --python tools/type055/build_art.py -- --out .agents/type055/scratch/art-b
+python tools/type055/validate.py .agents/type055/scratch/art-b --compare data/Mods/Type055
+```
+
+## Package
+
+```powershell
+python tools/type055/package.py Type055.zip
+python tools/type055/package.py --check Type055.zip
+```
+
+The deterministic ZIP contains only the runtime mod files plus `mod-files.txt`
+(no scripts or docs) and installs with **Options → Mods → Add Mod**.
+
+## Install and play
+
+Copy `data/Mods/Type055` into the game profile's `Mods/` folder (or import the
+ZIP with **Add Mod**), enable it in **Options → Mods**, then start a naval
+skirmish. Build it from a Shipyard after a Battle Lab; new strings are visible
+in English (`strings.ini`) and Simplified Chinese (`strings.zh-CN.ini`).
+
+## Notes
+
+- `[T055]` keeps `Turret=yes` but deliberately does **not** set `TurretCount=1`:
+  a non-zero `TurretCount` switches the type to indexed `Weapon1/Weapon2`
+  gunner turrets, ignoring `Primary`/`Secondary` and target-dependent weapon
+  selection (naval/anti-air), which this design needs.
+- `Primary` 130 mm gun (`T055Gun`/`T055GunE`) engages ships and shore targets;
+  `Secondary` VLS (`T055VLS`/`T055VLSE`) with `NavalTargeting=1` engages
+  high-flying aircraft and submerged submarines.
+- Retail references by name only: projectile images `120MM` and `DRAGON`,
+  explosion/voice/sound IDs from stock data.
+- The mod is not bundled into desktop installers; the ZIP is optional.
