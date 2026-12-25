@@ -60,6 +60,10 @@ in English (`strings.ini`) and Simplified Chinese (`strings.zh-CN.ini`).
   a non-zero `TurretCount` switches the type to indexed `Weapon1/Weapon2`
   gunner turrets, ignoring `Primary`/`Secondary` and target-dependent weapon
   selection (naval/anti-air), which this design needs.
+- `SpeedType=Float` (not `Water`, which the engine rejects as invalid) with
+  `MovementZone=Water` keeps the ship water-only; the Ship locomotor CLSID is
+  `{2BEA74E1-7CCA-11D3-BE14-00104B62A16C}` (an unknown CLSID would fall back
+  to teleport).
 - `Primary` 130 mm gun (`T055Gun`/`T055GunE`) engages ships and shore targets;
   `Secondary` VLS (`T055VLS`/`T055VLSE`) with `NavalTargeting=1` engages
   high-flying aircraft and submerged submarines.
