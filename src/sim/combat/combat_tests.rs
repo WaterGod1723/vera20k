@@ -104,6 +104,7 @@ mod shrapnel_tests;
 mod type055_mod_tests;
 mod asmveh_mod_tests;
 mod rvan_mod_tests;
+mod mheli_mod_tests;
 
 fn infantry_fire_frame_rules() -> RuleSet {
     infantry_fire_frame_rules_with("")
