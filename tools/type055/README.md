@@ -66,7 +66,9 @@ in English (`strings.ini`) and Simplified Chinese (`strings.zh-CN.ini`).
   to teleport).
 - `Primary` 130 mm gun (`T055Gun`/`T055GunE`) engages ships and shore targets;
   `Secondary` VLS (`T055VLS`/`T055VLSE`) with `NavalTargeting=1` engages
-  high-flying aircraft and submerged submarines.
+  high-flying aircraft and submerged submarines. `SensorsSight=8` matches stock
+  `DEST`, so submerged (cloaked) submarines are detected and the VLS can acquire
+  and keep them as targets.
 - Retail references by name only: projectile images `120MM` and `DRAGON`,
   explosion/voice/sound IDs from stock data.
 - The mod is not bundled into desktop installers; the ZIP is optional.

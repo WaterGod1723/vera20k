@@ -222,6 +222,7 @@ fn type055_mod_smoke_rules() {
     assert_eq!(unit.tech_level, 9);
     assert_eq!(unit.speed, 5);
     assert_eq!(unit.sight, 8);
+    assert_eq!(unit.sensors_sight, 8);
     assert!(unit.naval);
     assert!(unit.has_turret);
     // A non-zero TurretCount switches to indexed gunner turrets, which ignore

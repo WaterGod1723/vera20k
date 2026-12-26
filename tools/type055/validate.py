@@ -506,6 +506,7 @@ EXPECTED_T055 = {
     "Armor": "heavy",
     "TechLevel": "9",
     "Sight": "8",
+    "SensorsSight": "8",
     "Speed": "5",
     # SpeedType=Water does not exist in the native enum (it parses to
     # Invalid/-1); Float is the ships' water speed type and MovementZone=Water
