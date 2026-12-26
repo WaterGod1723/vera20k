@@ -35,16 +35,16 @@ import validate as validator  # noqa: E402  (same-folder stdlib validator)
 # tools/type055/validate.py; validate.py recomputes the INI coupling from them)
 # ---------------------------------------------------------------------------
 ATLAS_SIZE = 512
-MODEL_SIZE_LEPTONS = 340
-TURRET_OFFSET_LEPTONS = 68
+MODEL_SIZE_LEPTONS = 820
+TURRET_OFFSET_LEPTONS = 164
 HULL_LENGTH = 180.0
 HULL_BEAM = 20.0
-TURRET_Y = -36.0            # 68 leptons / (340 / 180) = 36.0 m forward of centre
+TURRET_Y = -36.0            # 164 leptons / (820 / 180) = 36.0 m forward of centre
 TURRET_BASE_Z = 11.90
 TRUNNION_Z = 13.35
 BARREL_TIP_Y = -8.0
-PRIMARY_FLH = (15, 0, 25)
-SECONDARY_FLH = (-8, 0, 22)
+PRIMARY_FLH = (36, 0, 61)
+SECONDARY_FLH = (-19, 0, 53)
 
 # ---------------------------------------------------------------------------
 # Tiny 5x7 bitmap font (digits and the letters the art needs)

@@ -27,8 +27,8 @@ python tools/type055/validate.py data/Mods/Type055
 ```
 
 Pure stdlib; checks the manifest, INI structure/cross-references/strings, GLB
-structure and budgets, node names and bounds, scaling (`ModelSize=340`,
-`TurretOffset=68`, FLH), mask and cameo pixels, and the triangle budget.
+structure and budgets, node names and bounds, scaling (`ModelSize=820`,
+`TurretOffset=164`, FLH), mask and cameo pixels, and the triangle budget.
 
 To prove deterministic regeneration:
 
@@ -71,4 +71,10 @@ in English (`strings.ini`) and Simplified Chinese (`strings.zh-CN.ini`).
   and keep them as targets.
 - Retail references by name only: projectile images `120MM` and `DRAGON`,
   explosion/voice/sound IDs from stock data.
+- `ModelSize=820` is in leptons and accounts for the engine's
+  `MODEL_UNITS_PER_LEPTON` conversion (~0.1657 voxels per lepton), giving about
+  136 voxels body length (between stock Destroyer/Dreadnought and Carrier).
+  `TurretOffset=164` (`164 / (820/180) = 36.0 m`) and the two fire FLHs are
+  scaled by the same factor so the turret pivot and muzzle/launch points stay at
+  the same physical positions on the 180 m hull.
 - The mod is not bundled into desktop installers; the ZIP is optional.

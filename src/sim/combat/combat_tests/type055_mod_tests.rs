@@ -612,10 +612,10 @@ fn type055_mod_smoke_art() {
     assert!(entry.voxel, "Voxel=yes");
     let model = entry.model.as_ref().expect("Model= and ModelSize= parse");
     assert_eq!(model.file, "T055.glb");
-    assert_eq!(model.size, 340);
+    assert_eq!(model.size, 820);
     assert_eq!(model.voxels, None);
-    assert_eq!(entry.turret_offset, [68, 0, 0]);
-    assert_eq!(entry.effective_turret_offset(false), [68, 0, 0]);
+    assert_eq!(entry.turret_offset, [164, 0, 0]);
+    assert_eq!(entry.effective_turret_offset(false), [164, 0, 0]);
     assert_eq!(entry.cameo_picture.as_deref(), Some("T055ICON.png"));
 
     // The same fixed art parses alongside the modded rules.

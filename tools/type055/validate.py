@@ -34,9 +34,9 @@ ART_FILES = ["T055.glb", "T055.mask.png", "T055ICON.png"]
 MOD_INI_LIMIT = 64 * 1024
 GLB_BUDGET = 1536 * 1024          # 1.5 MiB design budget
 GLB_ENGINE_CAP = 64 * 1024 * 1024
-MODEL_SIZE_LEPTONS = 340
+MODEL_SIZE_LEPTONS = 820
 HULL_LENGTH_M = 180.0
-TURRET_LENGTH_M = 36.0            # TurretOffset=68 leptons -> 36.0 m at 340/180
+TURRET_LENGTH_M = 36.0            # TurretOffset=164 leptons -> 36.0 m at 820/180
 PRIMARY_MUZZLE_M = 8.0
 TRUNNION_HEIGHT_M = 13.35
 SECONDARY_AFT_M = 4.2
@@ -530,8 +530,8 @@ EXPECTED_T055 = {
     "EliteSecondary": "T055VLSE",
     "NavalTargeting": "1",
     "LandTargeting": "0",
-    "PrimaryFireFLH": "15,0,25",
-    "SecondaryFireFLH": "-8,0,22",
+    "PrimaryFireFLH": "36,0,61",
+    "SecondaryFireFLH": "-19,0,53",
     "Trainable": "yes",
     "VeteranAbilities": "STRONGER,FIREPOWER,ROF,SIGHT",
     "EliteAbilities": "SELF_HEAL,FIREPOWER,FASTER,STRONGER",
@@ -580,9 +580,9 @@ EXPECTED_STRINGS = {
 EXPECTED_GRAPHICS = {
     "Voxel": "yes",
     "Remapable": "yes",
-    "TurretOffset": "68",
+    "TurretOffset": "164",
     "Model": "T055.glb",
-    "ModelSize": "340",
+    "ModelSize": "820",
     "CameoPicture": "T055ICON.png",
 }
 OWNER_COUNTRIES = ["British", "French", "Germans", "Americans", "Alliance", "Russians",
@@ -805,7 +805,7 @@ def validate_mod(folder, compare=None):
     validate_scaling(art, unit, bounds)
     glb, mask, cameo = validate_art_dir(folder)
     print("INI: [T055] and weapon/projectile/warhead sections resolve")
-    print("scaling: ModelSize=340 TurretOffset=68 FLH=15,0,25 / -8,0,22 consistent with 180.0 m body")
+    print("scaling: ModelSize=820 TurretOffset=164 FLH=36,0,61 / -19,0,53 consistent with 180.0 m body")
     print("GLB: %s" % json.dumps(glb, sort_keys=True))
     print("mask: %s" % json.dumps(mask, sort_keys=True))
     print("cameo: %s" % json.dumps(cameo, sort_keys=True))
