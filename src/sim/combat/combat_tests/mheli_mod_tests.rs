@@ -45,6 +45,8 @@ const RUNTIME_FILES: &[&str] = &[
     "MHELI.glb",
     "MHELI.mask.png",
     "MHELIICON.png",
+    "MHeliMissile.glb",
+    "MHeliMissile.mask.png",
 ];
 
 /// Minimal synthetic stock rules: the six prerequisite buildings, a heavy
@@ -74,6 +76,8 @@ PrerequisiteProc=GAREFN\n\
 \n\
 [Warheads]\n\
 0=SA\n1=SAMWH\n\
+[Animations]\n\
+0=GUNFIRE\n1=DURASMOKE\n\
 \n\
 [GAWEAP]\nStrength=1000\nArmor=wood\nFactory=UnitType\n\
 [GATECH]\nStrength=1000\nArmor=wood\n\
@@ -87,12 +91,15 @@ PrerequisiteProc=GAREFN\n\
 [SA]\nVerses=100%,100%,100%,90%,70%,25%,100%,25%,25%,0%,0%\n\
 [SAMWH]\nCellSpread=.3\nPercentAtMax=1\nVerses=100%,100%,100%,100%,100%,100%,0%,0%,0%,100%,100%\n";
 
+const STOCK_ART_STUB: &str = "[GUNFIRE]\nRate=450\n[DURASMOKE]\nRate=450\n";
+
 /// Parse the shipped rules additions on `stub` with the fixed art additions.
 fn fixture_rules_with(stub: &str, ares_on: bool) -> RuleSet {
     let _ares = read_ares_way(ares_on);
     let mut ini = IniFile::from_str(stub);
     ini.merge(&IniFile::from_str(MOD_DATA));
-    let art = IniFile::from_str(MOD_ART);
+    let mut art = IniFile::from_str(STOCK_ART_STUB);
+    art.merge(&IniFile::from_str(MOD_ART));
     RuleSet::from_ini_with_fixed_art_for_test(&ini, &art).expect("MHELI fixture rules parse")
 }
 
@@ -299,6 +306,13 @@ fn mheli_mod_smoke_rules_and_weapons() {
     assert_eq!(unit.jumpjet_params.deviation, 1);
     assert!(!unit.jumpjet_params.no_wobbles);
     assert!(unit.secondary_targets.is_empty(), "no SecondaryTargets key");
+    assert_eq!(unit.walk_rate, 1, "WalkRate=1 advances the body clip while moving");
+    assert_eq!(unit.idle_rate, 1, "IdleRate=1 advances the body clip while hovering");
+    assert_eq!(
+        unit.burst_delays,
+        [30, -1, -1, -1],
+        "BurstDelay0=30 spaces the two ATGM shots across the pylons"
+    );
 
     assert_eq!(unit.primary(), Some("MHeliATGM"));
     assert_eq!(unit.secondary(), Some("MHeliAAMissile"));
@@ -345,29 +359,36 @@ fn mheli_mod_smoke_rules_and_weapons() {
     let atgm = weapon("MHeliATGM");
     assert_eq!(
         (atgm.damage, atgm.rof, atgm.range_leptons, atgm.burst),
-        (110, 75, 9 * 256, 2)
+        (200, 150, 9 * 256, 2)
     );
     assert_eq!(atgm.projectile.as_deref(), Some("MHeliATGMProj"));
     assert_eq!(atgm.warhead.as_deref(), Some("MHeliATGW"));
     let atgm_e = weapon("MHeliATGME");
     assert_eq!(
         (atgm_e.damage, atgm_e.rof, atgm_e.range_leptons, atgm_e.burst),
-        (130, 65, 9 * 256, 2)
+        (250, 120, 9 * 256, 2)
     );
     assert_eq!(atgm_e.warhead.as_deref(), Some("MHeliATGW"));
     let aa = weapon("MHeliAAMissile");
     assert_eq!(
         (aa.damage, aa.rof, aa.range_leptons, aa.burst),
-        (60, 50, 8 * 256, 1)
+        (150, 120, 8 * 256, 1)
     );
     assert_eq!(aa.projectile.as_deref(), Some("MHeliSAM"));
     assert_eq!(aa.warhead.as_deref(), Some("SAMWH"));
     let aa_e = weapon("MHeliAAMissileE");
     assert_eq!(
         (aa_e.damage, aa_e.rof, aa_e.range_leptons, aa_e.burst),
-        (75, 45, 8 * 256, 1)
+        (200, 100, 8 * 256, 1)
     );
     assert_eq!(aa_e.warhead.as_deref(), Some("SAMWH"));
+    for weapon in [atgm, atgm_e, aa, aa_e] {
+        assert!(
+            weapon.anim.iter().any(|anim| anim == "GUNFIRE"),
+            "{} carries Anim=GUNFIRE for the muzzle blast",
+            weapon.id
+        );
+    }
 
     // Elite veterancy resolves the elite records in both slots.
     let elite_primary = weapon_for_index(unit, 200, 0).expect("elite primary resolves");
@@ -383,12 +404,27 @@ fn mheli_mod_smoke_rules_and_weapons() {
     assert!(atgm_proj.ag, "AG=yes: ground and surface targets");
     assert_eq!(atgm_proj.arm, 2);
     assert!(!atgm_proj.proximity);
-    assert_eq!(atgm_proj.rot, 60);
+    assert_eq!(atgm_proj.rot, 25, "ROT=25 gives visibly slow homing turns");
     assert!(atgm_proj.ranged);
     assert!(!atgm_proj.shadow);
     assert!(!atgm_proj.subject_to_cliffs);
     assert!(!atgm_proj.subject_to_elevation);
     assert!(!atgm_proj.subject_to_walls);
+    assert_eq!(
+        atgm_proj.image.as_deref(),
+        Some("MHeliMissileArt"),
+        "ATGM uses the original missile projectile art"
+    );
+    assert!(atgm_proj.voxel, "MHeliMissileArt makes the projectile a voxel model");
+    assert!(atgm_proj.use_line_trail, "UseLineTrail=yes");
+    assert_eq!(atgm_proj.line_trail_color, [255, 128, 32]);
+    assert_eq!(atgm_proj.line_trail_color_decrement, 14);
+    assert_eq!(
+        atgm_proj.trailer.as_deref(),
+        Some("DURASMOKE"),
+        "Trailer= adds the stock smoke trail"
+    );
+    assert_eq!(atgm_proj.spawn_delay, 2, "SpawnDelay= sets nonzero trailer cadence");
 
     let sam = rules.weapon_projectile(aa).expect("MHeliSAM resolves");
     assert_eq!(sam.id, "MHeliSAM");
@@ -396,12 +432,19 @@ fn mheli_mod_smoke_rules_and_weapons() {
     assert!(!sam.ag, "AG=no: refuses ground and surface targets");
     assert_eq!(sam.arm, 2);
     assert!(sam.proximity);
-    assert_eq!(sam.rot, 90);
+    assert_eq!(sam.rot, 45);
     assert!(sam.ranged);
     assert!(!sam.shadow);
     assert!(!sam.subject_to_cliffs);
     assert!(!sam.subject_to_elevation);
     assert!(!sam.subject_to_walls);
+    assert_eq!(sam.image.as_deref(), Some("MHeliMissileArt"));
+    assert!(sam.voxel);
+    assert!(sam.use_line_trail);
+    assert_eq!(sam.line_trail_color, [255, 128, 32]);
+    assert_eq!(sam.line_trail_color_decrement, 14);
+    assert_eq!(sam.trailer.as_deref(), Some("DURASMOKE"));
+    assert_eq!(sam.spawn_delay, 2);
     assert_eq!(
         rules.weapon_warhead(aa).map(|warhead| warhead.id.as_str()),
         Some("SAMWH"),
@@ -582,11 +625,11 @@ fn mheli_mod_smoke_weapon_selection_and_legality() {
         let weapon = selected.expect("selected weapon resolves");
         (index, weapon.weapon_id, weapon.warhead.id.clone(), weapon.weapon.damage)
     };
-    assert_eq!(select_live(tank_id), (0, "MHeliATGM", "MHeliATGW".to_string(), 110));
-    assert_eq!(select_live(building_id), (0, "MHeliATGM", "MHeliATGW".to_string(), 110));
+    assert_eq!(select_live(tank_id), (0, "MHeliATGM", "MHeliATGW".to_string(), 200));
+    assert_eq!(select_live(building_id), (0, "MHeliATGM", "MHeliATGW".to_string(), 200));
     assert_eq!(
         select_live(aircraft_id),
-        (1, "MHeliAAMissile", "SAMWH".to_string(), 60)
+        (1, "MHeliAAMissile", "SAMWH".to_string(), 150)
     );
 
     // Fire legality: primary ATGM refuses the high-flying aircraft (AA=no);
@@ -664,12 +707,16 @@ fn mheli_mod_smoke_damage_path() {
         &mut entities,
         marked_entity(2, "HTNK", 11, 10, 300, soviet_id, htnk_type),
     );
+    let elite_tank_id = insert_live(
+        &mut entities,
+        marked_entity(4, "HTNK", 30, 30, 300, soviet_id, htnk_type),
+    );
     let mut hornet_entity = marked_entity(3, "HORNET", 14, 10, 200, soviet_id, hornet_type);
     hornet_entity.set_category_for_test(EntityCategory::Aircraft);
     hornet_entity.set_is_voxel_for_test(false);
     let aircraft_id = insert_live(&mut entities, hornet_entity);
 
-    // One ATGM missile: 110 damage x ~110% vs heavy truncates to 120
+    // One ATGM missile: 200 damage x ~110% vs heavy truncates to 219
     // (the native percent read keeps 110% one ULP below 1.1).
     detonate_weapon(
         &rules,
@@ -684,29 +731,29 @@ fn mheli_mod_smoke_damage_path() {
     let tank_after = entities.health(tank_id).unwrap().current();
     let atgm_damage = 300 - tank_after;
     assert_eq!(
-        atgm_damage, 120,
-        "110 x ~110% vs heavy truncates to 120 HP"
+        atgm_damage, 219,
+        "200 x ~110% vs heavy truncates to 219 HP"
     );
 
-    // Elite missile: 130 damage x ~110% vs heavy truncates to 142 HP.
+    // Elite missile: 250 damage x ~110% vs heavy truncates to 274 HP.
     detonate_weapon(
         &rules,
         &mut entities,
         &mut interner,
         attacker_id,
-        tank_id,
-        11,
-        10,
+        elite_tank_id,
+        30,
+        30,
         "MHeliATGME",
     );
-    let tank_elite_after = entities.health(tank_id).unwrap().current();
-    let elite_damage = tank_after - tank_elite_after;
+    let tank_elite_after = entities.health(elite_tank_id).unwrap().current();
+    let elite_damage = 300 - tank_elite_after;
     assert_eq!(
-        elite_damage, 142,
-        "130 x ~110% vs heavy truncates to 142 HP"
+        elite_damage, 274,
+        "250 x ~110% vs heavy truncates to 274 HP"
     );
 
-    // AA missile: 60 damage x 100% vs light aircraft removes exactly 60 HP.
+    // AA missile: 150 damage x 100% vs light aircraft removes exactly 150 HP.
     detonate_weapon(
         &rules,
         &mut entities,
@@ -718,12 +765,17 @@ fn mheli_mod_smoke_damage_path() {
         "MHeliAAMissile",
     );
     let aircraft_after = entities.health(aircraft_id).unwrap().current();
-    assert_eq!(aircraft_after, 200 - 60, "AA missile removes 60 HP from a light aircraft");
+    assert_eq!(aircraft_after, 200 - 150, "AA missile removes 150 HP from a light aircraft");
     let _ = attacker_id;
 }
 
 #[test]
 fn mheli_mod_smoke_spawn_and_art() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .map(|base| base.join("data/Mods/MHELI"))
+        .find(|candidate| candidate.join("mod.ini").is_file())
+        .expect("data/Mods/MHELI/mod.ini exists in the repository");
     let art_ini = IniFile::from_str(MOD_ART);
     let art = ArtRegistry::from_ini(&art_ini);
     let entry = art.get("MHELI").expect("[MHELI] art section parses");
@@ -735,6 +787,57 @@ fn mheli_mod_smoke_spawn_and_art() {
     assert_eq!(entry.turret_offset, [0, 0, 0], "no TurretOffset");
     assert_eq!(entry.effective_turret_offset(false), [0, 0, 0]);
     assert_eq!(entry.cameo_picture.as_deref(), Some("MHELIICON.png"));
+
+    let missile = art
+        .get("MHeliMissileArt")
+        .expect("[MHeliMissileArt] art section parses");
+    assert!(missile.voxel, "missile Voxel=yes");
+    let missile_model = missile
+        .model
+        .as_ref()
+        .expect("missile Model= and ModelSize= parse");
+    assert_eq!(missile_model.file, "MHeliMissile.glb");
+    assert_eq!(missile_model.size, 240, "missile ModelSize=240");
+    assert_eq!(missile_model.voxels, None);
+
+    // The helicopter GLB carries the body/shadow nodes, rotor child nodes and
+    // one `body` clip that spins both rotors (keys name only, no retail data).
+    let glb_path = dir.join("MHELI.glb");
+    let glb = std::fs::read(&glb_path).expect("MHELI.glb readable");
+    assert_eq!(&glb[0..4], b"glTF");
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&glb[20..20 + json_len]).expect("MHELI.glb JSON chunk parses");
+    let node_names: Vec<&str> = gltf["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .filter_map(|node| node["name"].as_str())
+        .collect();
+    for name in ["body", "shadow", "rotor_main", "rotor_tail"] {
+        assert!(node_names.contains(&name), "MHELI.glb has node {name}");
+    }
+    let clips = gltf["animations"].as_array().expect("animations");
+    assert_eq!(clips.len(), 1, "one body clip");
+    assert_eq!(clips[0]["name"], "body");
+    let targets: Vec<String> = clips[0]["channels"]
+        .as_array()
+        .expect("channels")
+        .iter()
+        .map(|channel| {
+            let node = channel["target"]["node"].as_u64().expect("node index") as usize;
+            format!(
+                "{}:{}",
+                node_names[node],
+                channel["target"]["path"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    assert!(targets.contains(&"rotor_main:rotation".to_string()));
+    assert!(targets.contains(&"rotor_tail:rotation".to_string()));
+    let missile_glb = std::fs::read(dir.join("MHeliMissile.glb")).expect("missile GLB readable");
+    assert_eq!(&missile_glb[0..4], b"glTF");
+    assert!(dir.join("MHeliMissile.mask.png").is_file());
 
     let rules = fixture_rules(true);
     assert!(rules.object("MHELI").is_some());

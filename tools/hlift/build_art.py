@@ -4,10 +4,11 @@ Run:
     blender.exe -b --factory-startup --python tools/hlift/build_art.py -- --out data/Mods/HLIFT
 
 Outputs (all original, procedurally generated; no external images or fonts):
-    HLIFT.glb       binary glTF 2.0 model, nodes body/shadow, embedded
-                    512x512 base-colour atlas
-    HLIFT.mask.png  512x512 RGBA house-colour (red) / unlit (green) mask
-    HLIFTICON.png   120x96 RGBA opaque cameo (2x the 60x48 game canvas)
+    HLIFT.glb             binary glTF 2.0 model, nodes body/shadow plus the
+                          body's rotor_front/rotor_rear children and the body
+                          clip that spins them, embedded 512x512 atlas
+    HLIFT.mask.png        512x512 RGBA house-colour (red) / unlit (green) mask
+    HLIFTICON.png         120x96 RGBA opaque cameo (2x the 60x48 game canvas)
 
 Blender axes used while modelling: forward/nose = -Y, port +X, up +Z, metres.
 The glTF exporter with +Y up maps Blender (x, y, z) to glTF (x, z, -y), so
@@ -583,10 +584,6 @@ def build_rotors(body):
                  16, TILES["metal"], smooth=True, caps=True)
     add_cylinder(body, (0.0, -4.80, 4.56), (0.0, -4.80, 4.62), 0.16, 0.10,
                  12, TILES["dark"], smooth=True, caps=True)
-    for deg in (0.0, 120.0, 240.0):
-        rad = math.radians(deg)
-        add_blade(body, (0.0, -4.80), math.cos(rad), math.sin(rad), 6.40, 0.52, 0.40,
-                  4.46, 4.56, TILES["rotor"], TILES["red"])
 
     # Rear rotor gearbox on the pylon top and its mast/hub.
     add_cylinder(body, (0.0, 4.80, 5.12), (0.0, 4.80, 5.34), 0.46, 0.40,
@@ -597,10 +594,25 @@ def build_rotors(body):
                  16, TILES["metal"], smooth=True, caps=True)
     add_cylinder(body, (0.0, 4.80, 5.62), (0.0, 4.80, 5.68), 0.16, 0.10,
                  12, TILES["dark"], smooth=True, caps=True)
+
+def build_front_rotor():
+    """Front three-blade rotor in rotor_front's hub-centred local space."""
+    rotor = Part("rotor_front")
+    for deg in (0.0, 120.0, 240.0):
+        rad = math.radians(deg)
+        add_blade(rotor, (0.0, 0.0), math.cos(rad), math.sin(rad), 6.40, 0.52, 0.40,
+                  -0.05, 0.05, TILES["rotor"], TILES["red"])
+    return rotor
+
+
+def build_rear_rotor():
+    """Rear three-blade rotor in rotor_rear's hub-centred local space."""
+    rotor = Part("rotor_rear")
     for deg in (180.0, 60.0, 300.0):
         rad = math.radians(deg)
-        add_blade(body, (0.0, 4.80), math.cos(rad), math.sin(rad), 6.40, 0.52, 0.40,
-                  5.54, 5.64, TILES["rotor"], TILES["red"])
+        add_blade(rotor, (0.0, 0.0), math.cos(rad), math.sin(rad), 6.40, 0.52, 0.40,
+                  -0.05, 0.05, TILES["rotor"], TILES["red"])
+    return rotor
 
 
 def add_blade(part, hub, dx, dy, length, chord_root, chord_tip, z0, z1, tile, tip_tile):
@@ -876,6 +888,107 @@ def canonicalize_glb(path):
         handle.write(bytes(out))
 
 
+
+def inject_rotor_animation(path, specs):
+    """Append one ``body`` clip with a rotation channel per rotor node.
+
+    ``specs`` is ``(node_name, axis, keys, symmetry_blades)``. Keys cover one
+    blade-symmetry period so frame ``k`` (the HVA body counter modulo the key
+    count) steps the rotor evenly around its axis, matching the engine's
+    node-animation playback.
+    """
+    data = open(path, "rb").read()
+    magic, version, length = struct.unpack_from("<4sII", data, 0)
+    assert magic == b"glTF" and version == 2 and length == len(data)
+    pos = 12
+    chunks = {}
+    while pos + 8 <= len(data):
+        clen, ctype = struct.unpack_from("<I4s", data, pos)
+        chunks[ctype] = data[pos + 8:pos + 8 + clen]
+        pos += 8 + clen
+    gltf = json.loads(chunks[b"JSON"].decode("utf-8"))
+    bin_out = bytearray(chunks.get(b"BIN\x00", b""))
+    nodes = gltf.get("nodes", [])
+    by_name = {node.get("name"): index for index, node in enumerate(nodes)}
+
+    def add_view(raw):
+        while len(bin_out) % 4:
+            bin_out.append(0)
+        offset = len(bin_out)
+        bin_out.extend(raw)
+        index = len(gltf.setdefault("bufferViews", []))
+        gltf["bufferViews"].append({
+            "buffer": 0,
+            "byteOffset": offset,
+            "byteLength": len(raw),
+        })
+        return index
+
+    def add_accessor(view, count, kind, bounds=None):
+        accessor = {
+            "bufferView": view,
+            "componentType": 5126,
+            "count": count,
+            "type": kind,
+        }
+        if bounds is not None:
+            accessor["min"], accessor["max"] = bounds
+        index = len(gltf.setdefault("accessors", []))
+        gltf["accessors"].append(accessor)
+        return index
+
+    max_keys = max(spec[2] for spec in specs)
+    times = [float(index) for index in range(max_keys)]
+    time_accessor = add_accessor(
+        add_view(struct.pack("<%df" % len(times), *times)),
+        len(times), "SCALAR", ([times[0]], [times[-1]])
+    )
+    channels = []
+    samplers = []
+    for node_name, axis, keys, symmetry in specs:
+        if node_name not in by_name:
+            continue
+        angle_step = 2.0 * math.pi / (float(symmetry) * float(keys))
+        quats = []
+        for key in range(keys):
+            half = key * angle_step * 0.5
+            sine, cosine = math.sin(half), math.cos(half)
+            if axis == "X":
+                quats.extend((sine, 0.0, 0.0, cosine))
+            elif axis == "Y":
+                quats.extend((0.0, sine, 0.0, cosine))
+            else:
+                quats.extend((0.0, 0.0, sine, cosine))
+        out_accessor = add_accessor(
+            add_view(struct.pack("<%df" % len(quats), *quats)), keys, "VEC4"
+        )
+        samplers.append({
+            "input": time_accessor,
+            "interpolation": "LINEAR",
+            "output": out_accessor,
+        })
+        channels.append({
+            "sampler": len(samplers) - 1,
+            "target": {"node": by_name[node_name], "path": "rotation"},
+        })
+    gltf["animations"] = [{
+        "name": "body",
+        "channels": channels,
+        "samplers": samplers,
+    }]
+    gltf.setdefault("buffers", [{"byteLength": 0}])[0]["byteLength"] = len(bin_out)
+    json_bytes = json.dumps(gltf, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    json_bytes += b" " * ((4 - len(json_bytes) % 4) % 4)
+    out = bytearray()
+    out += struct.pack("<4sII", b"glTF", 2, 0)
+    out += struct.pack("<I4s", len(json_bytes), b"JSON") + json_bytes
+    padded = bytes(bin_out) + b"\x00" * ((4 - len(bin_out) % 4) % 4)
+    out += struct.pack("<I4s", len(padded), b"BIN\x00") + padded
+    struct.pack_into("<I", out, 8, len(out))
+    with open(path, "wb") as handle:
+        handle.write(bytes(out))
+
+
 # ---------------------------------------------------------------------------
 # Cameo / preview render (Workbench, deterministically composited)
 # ---------------------------------------------------------------------------
@@ -1017,10 +1130,16 @@ def main():
     scene = reset_scene()
     material, _image = make_material(atlas)
 
-    parts = [build_body(), build_shadow()]
+    parts = [build_body(), build_shadow(), build_front_rotor(), build_rear_rotor()]
     objects = {}
     for part in parts:
         objects[part.name] = part_to_object(part, material)
+    # Rotor parts are body children placed at their hub origins; their mesh
+    # vertices are hub-local so the body clip spins them about the mast.
+    objects["rotor_front"].parent = objects["body"]
+    objects["rotor_front"].location = (0.0, -4.80, 4.51)
+    objects["rotor_rear"].parent = objects["body"]
+    objects["rotor_rear"].location = (0.0, 4.80, 5.59)
     tri_total = sum(max(1, len(p.vertices) - 2) for o in objects.values() for p in o.data.polygons)
     vert_total = sum(len(o.data.vertices) for o in objects.values())
     print("HLIFT parts: %d triangles, %d source vertices" % (tri_total, vert_total))
@@ -1030,7 +1149,14 @@ def main():
         handle.write(png_bytes(mask))
 
     glb_path = os.path.join(out_dir, "HLIFT.glb")
-    export_glb(glb_path, [objects["body"], objects["shadow"]])
+    export_glb(glb_path, [
+        objects["body"], objects["shadow"],
+        objects["rotor_front"], objects["rotor_rear"],
+    ])
+    inject_rotor_animation(glb_path, [
+        ("rotor_front", "Y", 8, 3),
+        ("rotor_rear", "Y", 8, 3),
+    ])
     canonicalize_glb(glb_path)
 
     # Cameo render: hide the flat shadow planform from the beauty render.

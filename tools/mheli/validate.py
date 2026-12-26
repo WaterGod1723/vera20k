@@ -5,8 +5,9 @@ Usage:
     python tools/mheli/validate.py .agents/type055/scratch/mheli-art-b --compare data/Mods/MHELI
 
 With --compare the folder may hold only the generated art files; it validates
-them and reports whether MHELI.glb, MHELI.mask.png and MHELIICON.png are
-byte-identical to the reference folder (deterministic regeneration check).
+them and reports whether every art file (MHELI.glb, MHELI.mask.png,
+MHELIICON.png, MHeliMissile.glb, MHeliMissile.mask.png) is byte-identical to
+the reference folder (deterministic regeneration check).
 """
 
 import argparse
@@ -28,8 +29,16 @@ RUNTIME_FILES = [
     "MHELI.glb",
     "MHELI.mask.png",
     "MHELIICON.png",
+    "MHeliMissile.glb",
+    "MHeliMissile.mask.png",
 ]
-ART_FILES = ["MHELI.glb", "MHELI.mask.png", "MHELIICON.png"]
+ART_FILES = [
+    "MHELI.glb", "MHELI.mask.png", "MHELIICON.png",
+    "MHeliMissile.glb", "MHeliMissile.mask.png",
+]
+ROTOR_NAMES = ("rotor_main", "rotor_tail")
+ROTOR_AXES = {"rotor_main": "Y", "rotor_tail": "X"}
+MISSILE_ATLAS_SIZE = 128
 
 MOD_INI_LIMIT = 64 * 1024
 GLB_BUDGET = 1536 * 1024          # 1.5 MiB design budget
@@ -299,6 +308,80 @@ def glb_bounds(path):
     return out
 
 
+def accessor_values(info, index):
+    gltf = info["gltf"]
+    acc = gltf["accessors"][index]
+    require(acc.get("componentType") == 5126, "animation accessor must be FLOAT")
+    comps = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}.get(acc.get("type"))
+    require(comps is not None, "unsupported animation accessor type %r" % acc.get("type"))
+    view = gltf["bufferViews"][acc["bufferView"]]
+    start = int(view.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+    stride = int(view.get("byteStride", comps * 4))
+    count = int(acc["count"])
+    raw = info["bin"]
+    require(stride >= comps * 4, "animation view stride is too small")
+    require(start + stride * (count - 1) + comps * 4 <= len(raw),
+            "animation accessor overruns the BIN chunk")
+    out = []
+    for i in range(count):
+        values = struct.unpack_from("<%df" % comps, raw, start + i * stride)
+        out.append(values[0] if comps == 1 else values)
+    return out
+
+
+def rotor_clip_checks(info, expected_axes):
+    gltf = info["gltf"]
+    nodes = info["nodes"]
+    animations = gltf.get("animations", [])
+    require(len(animations) == 1, "model must ship exactly one body clip, found %d" % len(animations))
+    animation = animations[0]
+    require(animation.get("name") == "body", "rotor clip must be named 'body'")
+    channels = animation.get("channels", [])
+    samplers = animation.get("samplers", [])
+    require(len(channels) == len(expected_axes),
+            "body clip must have %d rotation channels, found %d" % (len(expected_axes), len(channels)))
+    by_node = {}
+    for channel in channels:
+        target = channel.get("target", {})
+        require(target.get("path") == "rotation", "rotor channels must animate rotation")
+        node = target.get("node")
+        require(isinstance(node, int) and 0 <= node < len(nodes), "rotor channel node out of range")
+        name = nodes[node].get("name")
+        require(name in expected_axes, "unexpected animated node %r" % name)
+        require(name not in by_node, "duplicate channel for %r" % name)
+        sampler = samplers[channel["sampler"]]
+        require(sampler.get("interpolation", "LINEAR") == "LINEAR", "rotor keys must be LINEAR")
+        times = accessor_values(info, sampler["input"])
+        quats = accessor_values(info, sampler["output"])
+        require(len(times) == len(quats) and len(times) >= 4,
+                "%s needs at least 4 rotation keys" % name)
+        require(times[0] == 0.0 and all(b > a for a, b in zip(times, times[1:])),
+                "%s key times must start at 0 and strictly increase" % name)
+        acc = gltf["accessors"][sampler["input"]]
+        require(acc.get("min") == [times[0]] and acc.get("max") == [times[-1]],
+                "%s input accessor needs matching min/max" % name)
+        axis = expected_axes[name]
+        for q in quats:
+            x, y, z, w = q
+            require(abs(x * x + y * y + z * z + w * w - 1.0) <= 1e-4,
+                    "%s rotation keys must be unit quaternions" % name)
+            if axis == "Y":
+                require(abs(x) <= 1e-6 and abs(z) <= 1e-6, "%s must spin about +Y" % name)
+            elif axis == "X":
+                require(abs(y) <= 1e-6 and abs(z) <= 1e-6, "%s must spin about +X" % name)
+            else:
+                require(abs(x) <= 1e-6 and abs(y) <= 1e-6, "%s must spin about +Z" % name)
+        require(quats[0] == (0.0, 0.0, 0.0, 1.0) or
+                (quats[0][0] == 0.0 and quats[0][1] == 0.0 and
+                 quats[0][2] == 0.0 and quats[0][3] == 1.0),
+                "%s first key must be the rest rotation" % name)
+        require(any(q != quats[0] for q in quats[1:]),
+                "%s rotation keys must actually spin" % name)
+        by_node[name] = {"keys": len(times), "axis": axis}
+    require(set(by_node) == set(expected_axes), "missing animation channel for a rotor node")
+    return {"name": "body", "channels": by_node}
+
+
 def glb_checks(path):
     size = os.path.getsize(path)
     require(size <= GLB_ENGINE_CAP, "GLB exceeds the 64 MiB engine cap")
@@ -313,7 +396,6 @@ def glb_checks(path):
     for ext in FORBIDDEN_EXTENSIONS:
         require(ext not in used, "forbidden extension in use: %s" % ext)
     require(not gltf.get("skins"), "skins are not allowed")
-    require(not gltf.get("animations"), "model ships no animations")
     require(len(nodes) <= 1024, "too many nodes")
 
     lower_names = {}
@@ -321,19 +403,38 @@ def glb_checks(path):
         name = node.get("name", "")
         require(".001" not in name, "unexpected duplicate suffix in node name %r" % name)
         lower_names.setdefault(name.lower(), []).append(index)
-    for key in ("body", "shadow"):
+    for key in ("body", "shadow") + ROTOR_NAMES:
         found = lower_names.get(key, [])
         require(len(found) == 1, "expected exactly one node named %r, found %d" % (key, len(found)))
         require(nodes[found[0]].get("name") == key, "node %r must be spelled exactly %r" % (key, key))
     for absent in ("turret", "barrel"):
         require(not lower_names.get(absent), "Turret=no model must not carry a %r node" % absent)
-    require(len(nodes) == 2, "expected exactly the body and shadow nodes, found %d" % len(nodes))
-    top = [lower_names[key][0] for key in ("body", "shadow")]
-    for parent, node in enumerate(nodes):
-        for child in node.get("children", []):
-            require(child not in top, "node %r must not be a child of another node" % nodes[child].get("name"))
+    require(set(lower_names) == {"body", "shadow", *ROTOR_NAMES},
+            "unexpected node names: %s" % sorted(set(lower_names) - {"body", "shadow", *ROTOR_NAMES}))
+    require(len(nodes) == 2 + len(ROTOR_NAMES),
+            "expected body, shadow and %d rotor nodes, found %d" % (len(ROTOR_NAMES), len(nodes)))
+    parents = info["parents"]
+    body_index = lower_names["body"][0]
+    shadow_index = lower_names["shadow"][0]
+    rotor_indices = [lower_names[name][0] for name in ROTOR_NAMES]
+    require(body_index not in parents and shadow_index not in parents,
+            "body and shadow must be top-level nodes")
+    require(nodes[body_index].get("children") == rotor_indices,
+            "body children must be the rotor nodes in order")
+    for rotor_index in rotor_indices:
+        require(parents.get(rotor_index) == body_index, "rotor nodes must be children of body")
     for key in ("body", "shadow"):
         require("mesh" in nodes[lower_names[key][0]], "node %r has no mesh" % key)
+    for name in ROTOR_NAMES:
+        node = nodes[lower_names[name][0]]
+        require("mesh" in node, "rotor node %r has no mesh" % name)
+        require(not node.get("children"), "rotor node %r must not have children" % name)
+        require("translation" in node and len(node["translation"]) == 3,
+                "rotor node %r needs a 3-float hub translation" % name)
+        require(all(isinstance(v, (int, float)) and v == v for v in node["translation"]),
+                "rotor node %r translation must be finite" % name)
+        for field in ("rotation", "scale", "matrix"):
+            require(field not in node, "rotor node %r must keep %s unset" % (name, field))
 
     materials = gltf.get("materials", [])
     require(len(materials) == 1, "expected one material, found %d" % len(materials))
@@ -402,6 +503,7 @@ def glb_checks(path):
     require(shadow["size"][0] <= BODY_WIDTH_M + 0.2 and shadow["size"][2] <= BODY_LENGTH_M + 0.2,
             "shadow planform exceeds the body footprint")
     require(shadow["min"][1] >= -0.05, "shadow must sit at or above ground")
+    clip = rotor_clip_checks(info, ROTOR_AXES)
 
     return {
         "bytes": size,
@@ -413,6 +515,7 @@ def glb_checks(path):
         "body_z": [round(body["min"][2], 2), round(body["max"][2], 2)],
         "shadow_size": [round(v, 2) for v in shadow["size"]],
         "atlas": [png["width"], png["height"]],
+        "animation": clip,
     }
 
 
@@ -529,6 +632,9 @@ EXPECTED_UNIT = {
     "ThreatPosed": "25",
     "Size": "15",
     "SizeLimit": "2",
+    "WalkRate": "1",
+    "IdleRate": "1",
+    "BurstDelay0": "30",
     "Explosion": "TWLT070,S_BANG48,S_BRNL58,S_CLSN58,S_TUMU60",
     "MaxDebris": "3",
     "DamageParticleSystems": "SparkSys,SmallGreySSys",
@@ -545,33 +651,43 @@ EXPECTED_UNIT = {
 }
 EXPECTED_WEAPONS = {
     "MHeliATGM": {
-        "Damage": "110", "ROF": "75", "Range": "9", "Projectile": "MHeliATGMProj",
+        "Damage": "200", "ROF": "150", "Range": "9", "Projectile": "MHeliATGMProj",
         "Speed": "55", "Warhead": "MHeliATGW", "Burst": "2", "Report": "IntruderAttack",
+        "Anim": "GUNFIRE",
     },
     "MHeliATGME": {
-        "Damage": "130", "ROF": "65", "Range": "9", "Projectile": "MHeliATGMProj",
+        "Damage": "250", "ROF": "120", "Range": "9", "Projectile": "MHeliATGMProj",
         "Speed": "60", "Warhead": "MHeliATGW", "Burst": "2", "Report": "IntruderAttack",
+        "Anim": "GUNFIRE",
     },
     "MHeliAAMissile": {
-        "Damage": "60", "ROF": "50", "Range": "8", "Projectile": "MHeliSAM",
+        "Damage": "150", "ROF": "120", "Range": "8", "Projectile": "MHeliSAM",
         "Speed": "90", "Warhead": "SAMWH", "Burst": "1", "Report": "AegisAttack",
+        "Anim": "GUNFIRE",
     },
     "MHeliAAMissileE": {
-        "Damage": "75", "ROF": "45", "Range": "8", "Projectile": "MHeliSAM",
+        "Damage": "200", "ROF": "100", "Range": "8", "Projectile": "MHeliSAM",
         "Speed": "100", "Warhead": "SAMWH", "Burst": "1", "Report": "AegisAttack",
+        "Anim": "GUNFIRE",
     },
 }
 EXPECTED_PROJECTILES = {
     "MHeliATGMProj": {
         "Arm": "2", "Shadow": "no", "Proximity": "no", "Ranged": "yes",
-        "AA": "no", "AG": "yes", "Image": "DRAGON", "ROT": "60",
+        "AA": "no", "AG": "yes", "Image": "MHeliMissileArt", "ROT": "25",
         "SubjectToCliffs": "no", "SubjectToElevation": "no", "SubjectToWalls": "no",
     },
     "MHeliSAM": {
         "Arm": "2", "Shadow": "no", "Proximity": "yes", "Ranged": "yes",
-        "AA": "yes", "AG": "no", "Image": "DRAGON", "ROT": "90",
+        "AA": "yes", "AG": "no", "Image": "MHeliMissileArt", "ROT": "45",
         "SubjectToCliffs": "no", "SubjectToElevation": "no", "SubjectToWalls": "no",
     },
+}
+EXPECTED_MISSILE_ART = {
+    "Voxel": "yes", "Model": "MHeliMissile.glb", "ModelSize": "240",
+    "UseLineTrail": "yes", "LineTrailColor": "255,128,32",
+    "LineTrailColorDecrement": "14", "Trailer": "DURASMOKE",
+    "SpawnDelay": "2",
 }
 EXPECTED_WARHEAD = {
     "CellSpread": ".3", "PercentAtMax": ".5", "Wall": "yes", "Wood": "yes",
@@ -710,7 +826,8 @@ def validate_ini(mod_dir):
             "Verses text must stay byte-exact for the smoke tests")
 
     graphics, _ = ini_sections(os.path.join(mod_dir, "mheli-art.ini"))
-    require(set(graphics) == {"mheli"}, "mheli-art.ini should hold only [MHELI]")
+    require(set(graphics) == {"mheli", "mhelimissileart"},
+            "mheli-art.ini should hold [MHELI] and [MHeliMissileArt]")
     art = graphics["mheli"]
     for key, expected in EXPECTED_GRAPHICS.items():
         require_key(art, key, expected, "mheli-art.ini [MHELI]")
@@ -722,6 +839,13 @@ def validate_ini(mod_dir):
     for key in ("Model", "CameoPicture"):
         require(os.path.isfile(os.path.join(mod_dir, art["keys"][key.lower()])),
                 "mheli-art.ini references missing file %s" % art["keys"][key.lower()])
+    missile_art = graphics["mhelimissileart"]
+    for key, expected in EXPECTED_MISSILE_ART.items():
+        require_key(missile_art, key, expected, "mheli-art.ini [MHeliMissileArt]")
+    require(set(missile_art["keys"]) == {k.lower() for k in EXPECTED_MISSILE_ART},
+            "mheli-art.ini [MHeliMissileArt] has unexpected keys")
+    require(os.path.isfile(os.path.join(mod_dir, missile_art["keys"]["model"])),
+            "mheli-art.ini references missing missile model %s" % missile_art["keys"]["model"])
 
     for filename, expected in EXPECTED_STRINGS.items():
         path = os.path.join(mod_dir, filename)
@@ -858,6 +982,70 @@ def check_cameo(path):
     }
 
 
+def missile_glb_checks(path):
+    size = os.path.getsize(path)
+    require(size <= GLB_BUDGET, "MHeliMissile.glb exceeds the 1.5 MiB design budget")
+    gltf, bin_chunk, _raw = parse_glb(path)
+    require(gltf.get("asset", {}).get("version") == "2.0", "missile asset.version must be 2.0")
+    require(not gltf.get("extensionsRequired"), "missile GLB must not require extensions")
+    for ext in FORBIDDEN_EXTENSIONS:
+        require(ext not in gltf.get("extensionsUsed", []), "forbidden extension in missile GLB: %s" % ext)
+    nodes = gltf.get("nodes", [])
+    require(len(nodes) == 1 and nodes[0].get("name") == "body",
+            "missile GLB must contain only the body node")
+    for field in ("translation", "rotation", "scale", "matrix"):
+        require(field not in nodes[0], "missile body must keep identity transform")
+    require(len(gltf.get("materials", [])) == 1, "missile GLB must have one material")
+    pbr = gltf["materials"][0].get("pbrMetallicRoughness", {})
+    require("baseColorTexture" in pbr, "missile material has no baseColorTexture")
+    images = gltf.get("images", [])
+    require(len(images) == 1 and images[0].get("mimeType") == "image/png",
+            "missile GLB must embed one PNG atlas")
+    view = gltf["bufferViews"][images[0]["bufferView"]]
+    start = int(view.get("byteOffset", 0))
+    png = png_header(bin_chunk[start:start + int(view["byteLength"])])
+    require((png["width"], png["height"]) == (MISSILE_ATLAS_SIZE, MISSILE_ATLAS_SIZE),
+            "missile atlas must be 128x128, found %dx%d" % (png["width"], png["height"]))
+    triangles = 0
+    for mesh in gltf.get("meshes", []):
+        for prim in mesh.get("primitives", []):
+            require(prim.get("mode", 4) == 4, "missile primitive must be triangles")
+            attrs = prim.get("attributes", {})
+            for needed in ("POSITION", "NORMAL", "TEXCOORD_0"):
+                require(needed in attrs, "missile primitive lacks %s" % needed)
+            triangles += int(gltf["accessors"][prim["indices"]]["count"]) // 3
+    require(100 <= triangles <= 10000, "missile triangle count %d outside 100..10000" % triangles)
+    bounds = glb_bounds(path)
+    require("body" in bounds, "missile GLB lacks body bounds")
+    body = bounds["body"]
+    require(abs(body["size"][2] - 5.28) <= 0.05,
+            "missile body length %.3f m, expected 5.28 m" % body["size"][2])
+    require(abs(body["size"][0] - 1.38) <= 0.05 and abs(body["size"][1] - 1.38) <= 0.05,
+            "missile fin span %.3f x %.3f m, expected 1.38 x 1.38 m"
+            % (body["size"][0], body["size"][1]))
+    return {"bytes": size, "triangles": triangles, "length_m": round(body["size"][2], 3)}
+
+
+def missile_mask_checks(path):
+    data = open(path, "rb").read()
+    png = decode_png(data)
+    require((png["width"], png["height"]) == (MISSILE_ATLAS_SIZE, MISSILE_ATLAS_SIZE),
+            "MHeliMissile.mask.png must be 128x128, got %dx%d" % (png["width"], png["height"]))
+    raw = png["data"]
+    unlit = lit = 0
+    for i in range(0, len(raw), 4):
+        r, g, b, a = raw[i], raw[i + 1], raw[i + 2], raw[i + 3]
+        require(a == 255 and r == 0 and b == 0, "missile mask must be RGBA with red/blue zero")
+        if g == 255:
+            unlit += 1
+        elif g == 0:
+            lit += 1
+        else:
+            raise ValidationError("missile mask green must be 0 or 255")
+    require(unlit >= 1000 and lit >= 1000, "missile mask lacks lit/unlit tile pixels")
+    return {"bytes": len(data), "unlit": unlit, "lit": lit}
+
+
 def validate_art_dir(folder):
     for name in ART_FILES:
         path = os.path.join(folder, name)
@@ -865,7 +1053,9 @@ def validate_art_dir(folder):
     glb = glb_checks(os.path.join(folder, "MHELI.glb"))
     mask = check_mask(os.path.join(folder, "MHELI.mask.png"))
     cameo = check_cameo(os.path.join(folder, "MHELIICON.png"))
-    return glb, mask, cameo
+    missile = missile_glb_checks(os.path.join(folder, "MHeliMissile.glb"))
+    missile_mask = missile_mask_checks(os.path.join(folder, "MHeliMissile.mask.png"))
+    return glb, mask, cameo, missile, missile_mask
 
 
 def file_sha256(path):
@@ -874,10 +1064,12 @@ def file_sha256(path):
 
 def validate_mod(folder, compare=None):
     if compare:
-        glb, mask, cameo = validate_art_dir(folder)
+        glb, mask, cameo, missile, missile_mask = validate_art_dir(folder)
         print("GLB: %s" % json.dumps(glb, sort_keys=True))
         print("mask: %s" % json.dumps(mask, sort_keys=True))
         print("cameo: %s" % json.dumps(cameo, sort_keys=True))
+        print("missile GLB: %s" % json.dumps(missile, sort_keys=True))
+        print("missile mask: %s" % json.dumps(missile_mask, sort_keys=True))
         for name in ART_FILES:
             a = file_sha256(os.path.join(folder, name))
             b = file_sha256(os.path.join(compare, name))
@@ -894,12 +1086,14 @@ def validate_mod(folder, compare=None):
     art, unit = validate_ini(folder)
     bounds = glb_bounds(os.path.join(folder, "MHELI.glb"))
     validate_scaling(art, unit, bounds)
-    glb, mask, cameo = validate_art_dir(folder)
+    glb, mask, cameo, missile, missile_mask = validate_art_dir(folder)
     print("INI: [MHELI] missile helicopter section and weapons resolve")
     print("scaling: ModelSize=520 consistent with 14.0 m body and both FLHs")
     print("GLB: %s" % json.dumps(glb, sort_keys=True))
     print("mask: %s" % json.dumps(mask, sort_keys=True))
     print("cameo: %s" % json.dumps(cameo, sort_keys=True))
+    print("missile GLB: %s" % json.dumps(missile, sort_keys=True))
+    print("missile mask: %s" % json.dumps(missile_mask, sort_keys=True))
     for name in RUNTIME_FILES:
         path = os.path.join(folder, name)
         print("  %-20s %8d bytes  sha256 %s" % (name, os.path.getsize(path), file_sha256(path)[:16]))

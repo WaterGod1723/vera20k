@@ -12,6 +12,7 @@ FILES = frozenset("""
 mod.ini rules.ini art.ini mheli-rules.ini mheli-art.ini
 strings.ini strings.zh-CN.ini
 MHELI.glb MHELI.mask.png MHELIICON.png
+MHeliMissile.glb MHeliMissile.mask.png
 """.split())
 
 

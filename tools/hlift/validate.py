@@ -34,6 +34,14 @@ ART_FILES = ["HLIFT.glb", "HLIFT.mask.png", "HLIFTICON.png"]
 MOD_INI_LIMIT = 64 * 1024
 GLB_BUDGET = 1536 * 1024          # 1.5 MiB design budget
 GLB_ENGINE_CAP = 64 * 1024 * 1024
+ROTOR_NAMES = ("rotor_front", "rotor_rear")
+ROTOR_AXES = {"rotor_front": "Y", "rotor_rear": "Y"}
+# Hub centres in glTF model space (+Y up, +Z forward): Blender (0, -4.80, 4.51)
+# and (0, 4.80, 5.59) map to (x, z, -y).
+ROTOR_HUBS = {
+    "rotor_front": (0.0, 4.51, 4.80),
+    "rotor_rear": (0.0, 5.59, -4.80),
+}
 MODEL_SIZE_LEPTONS = 760
 BODY_LENGTH_M = 20.89
 BODY_WIDTH_M = 12.8
@@ -299,6 +307,87 @@ def glb_bounds(path):
     return out
 
 
+def accessor_values(info, index):
+    gltf = info["gltf"]
+    acc = gltf["accessors"][index]
+    require(acc.get("componentType") == 5126, "animation accessor must be FLOAT")
+    comps = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}.get(acc.get("type"))
+    require(comps is not None, "unsupported animation accessor type %r" % acc.get("type"))
+    view = gltf["bufferViews"][acc["bufferView"]]
+    start = int(view.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+    stride = int(view.get("byteStride", comps * 4))
+    count = int(acc["count"])
+    raw = info["bin"]
+    require(stride >= comps * 4, "animation view stride is too small")
+    require(start + stride * (count - 1) + comps * 4 <= len(raw),
+            "animation accessor overruns the BIN chunk")
+    out = []
+    for i in range(count):
+        values = struct.unpack_from("<%df" % comps, raw, start + i * stride)
+        require(all(v == v and abs(v) != float("inf") for v in values),
+                "animation key values must be finite")
+        out.append(values[0] if comps == 1 else values)
+    return out
+
+
+def rotor_clip_checks(info, expected_axes):
+    gltf = info["gltf"]
+    nodes = info["nodes"]
+    animations = gltf.get("animations", [])
+    require(len(animations) == 1, "model must ship exactly one body clip, found %d" % len(animations))
+    animation = animations[0]
+    require(animation.get("name") == "body", "rotor clip must be named 'body'")
+    channels = animation.get("channels", [])
+    samplers = animation.get("samplers", [])
+    require(len(channels) == len(expected_axes),
+            "body clip must have %d rotation channels, found %d" % (len(expected_axes), len(channels)))
+    by_node = {}
+    for channel in channels:
+        target = channel.get("target", {})
+        require(target.get("path") == "rotation", "rotor channels must animate rotation")
+        node = target.get("node")
+        require(isinstance(node, int) and 0 <= node < len(nodes), "rotor channel node out of range")
+        name = nodes[node].get("name")
+        require(name in expected_axes, "unexpected animated node %r" % name)
+        require(name not in by_node, "duplicate channel for %r" % name)
+        sampler_index = channel.get("sampler")
+        require(isinstance(sampler_index, int) and 0 <= sampler_index < len(samplers),
+                "rotor channel sampler out of range")
+        sampler = samplers[sampler_index]
+        require(sampler.get("interpolation", "LINEAR") == "LINEAR", "rotor keys must be LINEAR")
+        times = accessor_values(info, sampler["input"])
+        quats = accessor_values(info, sampler["output"])
+        require(len(times) == len(quats) and len(times) >= 4,
+                "%s needs at least 4 rotation keys" % name)
+        require(times[0] == 0.0 and all(b > a for a, b in zip(times, times[1:])),
+                "%s key times must start at 0 and strictly increase" % name)
+        acc = gltf["accessors"][sampler["input"]]
+        require(acc.get("min") == [times[0]] and acc.get("max") == [times[-1]],
+                "%s input accessor needs matching min/max" % name)
+        axis = expected_axes[name]
+        for q in quats:
+            x, y, z, w = q
+            require(abs(x * x + y * y + z * z + w * w - 1.0) <= 1e-4,
+                    "%s rotation keys must be unit quaternions" % name)
+            if axis == "Y":
+                require(abs(x) <= 1e-6 and abs(z) <= 1e-6, "%s must spin about +Y" % name)
+            elif axis == "X":
+                require(abs(y) <= 1e-6 and abs(z) <= 1e-6, "%s must spin about +X" % name)
+            else:
+                require(abs(x) <= 1e-6 and abs(y) <= 1e-6, "%s must spin about +Z" % name)
+        if axis == "Y":
+            require(all(q[1] >= -1e-6 for q in quats) and any(q[1] > 1e-3 for q in quats[1:]),
+                    "%s rotation keys must advance about +Y" % name)
+        x, y, z, w = quats[0]
+        require(abs(x) <= 1e-6 and abs(y) <= 1e-6 and abs(z) <= 1e-6 and abs(w - 1.0) <= 1e-6,
+                "%s first key must be the identity rotation" % name)
+        require(any(abs(a - b) > 1e-6 for q in quats[1:] for a, b in zip(q, quats[0])),
+                "%s rotation keys must actually spin" % name)
+        by_node[name] = {"keys": len(times), "axis": axis}
+    require(set(by_node) == set(expected_axes), "missing animation channel for a rotor node")
+    return {"name": "body", "channels": by_node}
+
+
 def glb_checks(path):
     size = os.path.getsize(path)
     require(size <= GLB_ENGINE_CAP, "GLB exceeds the 64 MiB engine cap")
@@ -313,7 +402,6 @@ def glb_checks(path):
     for ext in FORBIDDEN_EXTENSIONS:
         require(ext not in used, "forbidden extension in use: %s" % ext)
     require(not gltf.get("skins"), "skins are not allowed")
-    require(not gltf.get("animations"), "model ships no animations")
     require(len(nodes) <= 1024, "too many nodes")
 
     lower_names = {}
@@ -321,19 +409,43 @@ def glb_checks(path):
         name = node.get("name", "")
         require(".001" not in name, "unexpected duplicate suffix in node name %r" % name)
         lower_names.setdefault(name.lower(), []).append(index)
-    for key in ("body", "shadow"):
+    for key in ("body", "shadow") + ROTOR_NAMES:
         found = lower_names.get(key, [])
         require(len(found) == 1, "expected exactly one node named %r, found %d" % (key, len(found)))
         require(nodes[found[0]].get("name") == key, "node %r must be spelled exactly %r" % (key, key))
     for absent in ("turret", "barrel"):
         require(not lower_names.get(absent), "Turret=no model must not carry a %r node" % absent)
-    require(len(nodes) == 2, "expected exactly the body and shadow nodes, found %d" % len(nodes))
-    top = [lower_names[key][0] for key in ("body", "shadow")]
-    for parent, node in enumerate(nodes):
-        for child in node.get("children", []):
-            require(child not in top, "node %r must not be a child of another node" % nodes[child].get("name"))
+    require(set(lower_names) == {"body", "shadow", *ROTOR_NAMES},
+            "unexpected node names: %s" % sorted(set(lower_names) - {"body", "shadow", *ROTOR_NAMES}))
+    require(len(nodes) == 2 + len(ROTOR_NAMES),
+            "expected body, shadow and %d rotor nodes, found %d" % (len(ROTOR_NAMES), len(nodes)))
+    parents = info["parents"]
+    body_index = lower_names["body"][0]
+    shadow_index = lower_names["shadow"][0]
+    rotor_indices = [lower_names[name][0] for name in ROTOR_NAMES]
+    require(body_index not in parents and shadow_index not in parents,
+            "body and shadow must be top-level nodes")
+    require(nodes[body_index].get("children") == rotor_indices,
+            "body children must be the rotor nodes in order")
+    for rotor_index in rotor_indices:
+        require(parents.get(rotor_index) == body_index, "rotor nodes must be children of body")
     for key in ("body", "shadow"):
         require("mesh" in nodes[lower_names[key][0]], "node %r has no mesh" % key)
+    for name in ROTOR_NAMES:
+        node = nodes[lower_names[name][0]]
+        require("mesh" in node, "rotor node %r has no mesh" % name)
+        require(not node.get("children"), "rotor node %r must not have children" % name)
+        require("translation" in node and len(node["translation"]) == 3,
+                "rotor node %r needs a 3-float hub translation" % name)
+        require(all(isinstance(v, (int, float)) and v == v for v in node["translation"]),
+                "rotor node %r translation must be finite" % name)
+        expected = ROTOR_HUBS[name]
+        for got, want in zip(node["translation"], expected):
+            require(abs(float(got) - want) <= 0.005,
+                    "rotor node %r hub translation %r differs from expected %r"
+                    % (name, node["translation"], list(expected)))
+        for field in ("rotation", "scale", "matrix"):
+            require(field not in node, "rotor node %r must keep %s unset" % (name, field))
 
     materials = gltf.get("materials", [])
     require(len(materials) == 1, "expected one material, found %d" % len(materials))
@@ -402,6 +514,7 @@ def glb_checks(path):
     require(shadow["size"][0] <= BODY_WIDTH_M + 0.2 and shadow["size"][2] <= BODY_LENGTH_M + 0.2,
             "shadow planform exceeds the body footprint")
     require(shadow["min"][1] >= -0.05, "shadow must sit at or above ground")
+    clip = rotor_clip_checks(info, ROTOR_AXES)
 
     return {
         "bytes": size,
@@ -413,6 +526,7 @@ def glb_checks(path):
         "body_z": [round(body["min"][2], 2), round(body["max"][2], 2)],
         "shadow_size": [round(v, 2) for v in shadow["size"]],
         "atlas": [png["width"], png["height"]],
+        "animation": clip,
     }
 
 
@@ -516,7 +630,9 @@ EXPECTED_UNIT = {
     "Landable": "yes",
     "PipScale": "Passengers",
     "Passengers": "16",
-    "SizeLimit": "2",
+    "SizeLimit": "6",
+    "WalkRate": "1",
+    "IdleRate": "1",
     "HoverAttack": "yes",
     "Crashable": "yes",
     "TooBigToFitUnderBridge": "true",
@@ -569,13 +685,15 @@ EXPECTED_PROJECTILES = {
     },
 }
 TOOLTIP_EN = (
-    "Heavy tandem-rotor transport helicopter that carries up to 16 infantry across land and water. "
-    "It is slow and lightly armoured, with only a defensive door gun against infantry; escort it "
-    "against anti-aircraft fire and fighters."
+    "Heavy tandem-rotor transport helicopter whose spinning rotors carry up to 16 infantry, or "
+    "vehicles and heavy equipment up to Size 6 within its 16-point cargo hold, across land and "
+    "water. It is slow and lightly armoured, with only a defensive door gun against infantry; "
+    "escort it against anti-aircraft fire and fighters."
 )
 TOOLTIP_ZH = (
-    "重型纵列双旋翼运输直升机，可搭载最多16名步兵跨越陆地与水面。它飞行缓慢、装甲薄弱，"
-    "仅有一门自卫舱门机炮，需要战斗机掩护以防防空火力和拦截机。"
+    "重型纵列双旋翼运输直升机，旋转的旋翼可搭载最多16名步兵，或在16点载重上限内搭载体积不超过6的"
+    "车辆与重型装备，跨越陆地与水面。它飞行缓慢、装甲薄弱，仅有一门自卫舱门机炮，需要战斗机掩护以防"
+    "防空火力和拦截机。"
 )
 EXPECTED_STRINGS = {
     "strings.ini": {
@@ -618,8 +736,9 @@ def validate_ini(mod_dir):
     require_key(mod["mod"], "Author", "VERA20K contributors", "mod.ini [Mod]")
     about = mod["mod"]["keys"].get("about", "")
     require("heavy lift helicopter" in about.lower() and "16 infantry" in about.lower()
+            and "size 6" in about.lower() and "spinning rotors" in about.lower()
             and "battle lab" in about.lower(),
-            "mod.ini [Mod] About missing the heavy transport description")
+            "mod.ini [Mod] About missing the heavy transport/rotor description")
     require("Ares" not in about, "mod.ini [Mod] About should not require Ares gameplay")
     require_key(mod["files"], "Rules", "rules.ini", "mod.ini [Files]")
     require_key(mod["files"], "Art", "art.ini", "mod.ini [Files]")

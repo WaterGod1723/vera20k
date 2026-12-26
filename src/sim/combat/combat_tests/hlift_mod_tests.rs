@@ -3,9 +3,9 @@
 //! The tests read the real files under `data/Mods/HLIFT` with `include_str!`
 //! and `ModDefinition::read`, layer the rules/art additions onto a minimal
 //! synthetic stock stub (no retail game data), and verify parsing, all-house
-//! prerequisites, the 16-seat transport hold, Jumpjet transport
-//! fields, door-gun selection/legality, damage commit, art parsing and a real
-//! spawned unit.
+//! prerequisites, the 16-point transport hold with SizeLimit=6 heavy cargo,
+//! Jumpjet transport fields, door-gun selection/legality, damage commit, art
+//! parsing and a real spawned unit.
 
 use std::path::Path;
 
@@ -271,8 +271,10 @@ fn hlift_mod_smoke_listing() {
         definition
             .about
             .as_deref()
-            .is_some_and(|about| about.contains("16 infantry") && about.contains("Battle Lab")),
-        "mod.ini has the 16-seat Battle Lab About line"
+            .is_some_and(|about| about.contains("16 infantry")
+                && about.contains("Size 6")
+                && about.contains("Battle Lab")),
+        "mod.ini has the 16-cargo/Size 6 Battle Lab About line"
     );
     assert_eq!(definition.title("HLIFT"), "Heavy Lift Helicopter 1.0");
     assert!(definition.declares_loading());
@@ -339,7 +341,9 @@ fn hlift_mod_smoke_rules_and_door_gun() {
     assert!(unit.crashable, "Crashable=yes");
     assert_eq!(unit.passengers, 16, "Passengers=16");
     assert_eq!(unit.pip_scale, PipScale::Passengers);
-    assert_eq!(unit.size_limit, 2.0, "SizeLimit=2");
+    assert_eq!(unit.size_limit, 6.0, "SizeLimit=6 admits tanks and MCVs");
+    assert_eq!(unit.walk_rate, 1, "WalkRate=1 advances the body clip in flight");
+    assert_eq!(unit.idle_rate, 1, "IdleRate=1 advances the body clip while idle");
     assert_eq!(unit.locomotor, LocomotorKind::Jumpjet);
     assert_eq!(unit.speed_type, SpeedType::Hover);
     assert_eq!(unit.movement_zone, MovementZone::Fly);
@@ -470,7 +474,9 @@ fn hlift_mod_smoke_rules_and_door_gun() {
     let stock_unit = stock.object("HLIFT").expect("stock HLIFT");
     assert_eq!(stock_unit.strength, 400);
     assert_eq!(stock_unit.passengers, 16);
-    assert_eq!(stock_unit.size_limit, 2.0);
+    assert_eq!(stock_unit.size_limit, 6.0);
+    assert_eq!(stock_unit.walk_rate, 1);
+    assert_eq!(stock_unit.idle_rate, 1);
     assert!(stock_unit.landable);
     assert!(stock_unit.jumpjet);
     assert_eq!(stock_unit.jumpjet_params.speed, SimFixed::from_num(24));
@@ -501,13 +507,13 @@ fn hlift_mod_smoke_buildable_by_every_side() {
 }
 
 #[test]
-fn hlift_mod_smoke_sixteen_seat_capacity() {
+fn hlift_mod_smoke_cargo_capacity_and_heavy_units() {
     let rules = fixture_rules(true);
     let unit = rules.object("HLIFT").expect("HLIFT");
     let capacity = unit.passengers;
     let size_limit = unit.size_limit;
-    assert_eq!(capacity, 16);
-    assert_eq!(size_limit, 2.0);
+    assert_eq!(capacity, 16, "Passengers=16 is the total cargo size budget");
+    assert_eq!(size_limit, 6.0, "SizeLimit=6 admits Size 3 tanks and Size 6 MCVs");
 
     // The native CargoClass gate admits sixteen Size=1 infantry and refuses
     // the seventeenth; Size=2 heavy infantry uses two slots, so eight fit.
@@ -539,8 +545,50 @@ fn hlift_mod_smoke_sixteen_seat_capacity() {
         !PassengerCargo::size_fits_transport(heavy_total, 2.0, capacity, size_limit),
         "ninth Size=2 infantryman must be refused"
     );
-    assert!(!PassengerCargo::size_fits_transport(0, 3.0, capacity, size_limit));
-    assert!(PassengerCargo::new(capacity as u32, size_limit).can_accept(1.0));
+
+    // Size 3 tanks fit under SizeLimit=6 and share the 16-point hold: five
+    // tanks use 15 points and a sixth (18) is refused.
+    let mut tank_total = 0;
+    for _ in 0..5 {
+        assert!(PassengerCargo::size_fits_transport(
+            tank_total,
+            3.0,
+            capacity,
+            size_limit
+        ));
+        tank_total += 3;
+    }
+    assert_eq!(tank_total, 15);
+    assert!(
+        !PassengerCargo::size_fits_transport(tank_total, 3.0, capacity, size_limit),
+        "sixth Size=3 tank exceeds the 16-point hold"
+    );
+
+    // Size 6 MCVs/heavy units fit individually; two use 12 points and a third
+    // (18) is refused. Size 7 exceeds SizeLimit=6 even in an empty hold.
+    let mut mcv_total = 0;
+    for _ in 0..2 {
+        assert!(PassengerCargo::size_fits_transport(
+            mcv_total,
+            6.0,
+            capacity,
+            size_limit
+        ));
+        mcv_total += 6;
+    }
+    assert_eq!(mcv_total, 12);
+    assert!(
+        !PassengerCargo::size_fits_transport(mcv_total, 6.0, capacity, size_limit),
+        "third Size=6 heavy unit exceeds the 16-point hold"
+    );
+    assert!(PassengerCargo::size_fits_transport(0, 6.0, capacity, size_limit));
+    assert!(
+        !PassengerCargo::size_fits_transport(0, 7.0, capacity, size_limit),
+        "Size=7 exceeds SizeLimit=6"
+    );
+    let empty = PassengerCargo::new(capacity as u32, size_limit);
+    assert!(empty.can_accept(6.0));
+    assert!(!empty.can_accept(7.0));
 }
 
 #[test]
@@ -873,7 +921,9 @@ fn hlift_mod_smoke_spawn_capacity_and_art() {
         .cargo()
         .expect("HLIFT spawns with a transport hold");
     assert_eq!(hold.capacity(), 16);
-    assert_eq!(hold.size_limit(), 2.0);
+    assert_eq!(hold.size_limit(), 6.0);
     assert_eq!(hold.count(), 0);
     assert!(hold.can_accept(1.0));
+    assert!(hold.can_accept(6.0));
+    assert!(!hold.can_accept(7.0));
 }

@@ -57,6 +57,9 @@ PrerequisiteProc=GAREFN\n\
 [AircraftTypes]\n\
 0=HORNET\n\
 \n\
+[Animations]\n\
+0=GUNFIRE\n1=DURASMOKE\n\
+\n\
 [Warheads]\n\
 0=SA\n\
 \n\
@@ -235,6 +238,11 @@ fn type055_mod_smoke_rules() {
     // Primary/Secondary and target-dependent selection; the single rotating
     // gun keeps the unset (0) count so Primary/Secondary stay live.
     assert_eq!(unit.turret_count, 0, "T055 must leave TurretCount unset");
+    assert_eq!(
+        unit.burst_delays,
+        [30, -1, -1, -1],
+        "BurstDelay0=30 staggers the two VLS missiles"
+    );
     assert!(!unit.turret_spins);
     assert_eq!(unit.naval_targeting, 1);
     assert_eq!(
@@ -259,6 +267,24 @@ fn type055_mod_smoke_rules() {
             .get(1)
             .and_then(|slot| slot.as_deref()),
         Some("T055VLSE")
+    );
+    assert_eq!(
+        (
+            unit.weapon_flh(0, false).forward,
+            unit.weapon_flh(0, false).lateral,
+            unit.weapon_flh(0, false).height
+        ),
+        (36, 0, 61),
+        "PrimaryFireFLH is read from the ART section"
+    );
+    assert_eq!(
+        (
+            unit.weapon_flh(1, false).forward,
+            unit.weapon_flh(1, false).lateral,
+            unit.weapon_flh(1, false).height
+        ),
+        (-19, 0, 53),
+        "SecondaryFireFLH is read from the ART section"
     );
     for country in [
         "British",
@@ -302,10 +328,11 @@ fn type055_mod_smoke_rules() {
     let vls = weapon("T055VLS");
     assert_eq!(
         (vls.damage, vls.burst, vls.rof, vls.range_leptons),
-        (50, 2, 30, 11 * 256)
+        (200, 2, 150, 11 * 256)
     );
     assert_eq!(vls.projectile.as_deref(), Some("T055VLSMissile"));
     assert_eq!(vls.warhead.as_deref(), Some("T055VLSWH"));
+    assert_eq!(vls.anim, ["GUNFIRE"], "VLS carries the stock muzzle flash");
     let vls_elite = weapon("T055VLSE");
     assert_eq!(
         (
@@ -314,8 +341,9 @@ fn type055_mod_smoke_rules() {
             vls_elite.rof,
             vls_elite.range_leptons
         ),
-        (60, 2, 24, 11 * 256)
+        (250, 2, 120, 11 * 256)
     );
+    assert_eq!(vls_elite.anim, ["GUNFIRE"], "elite VLS carries the muzzle flash");
 
     let shell = rules
         .weapon_projectile(gun)
@@ -335,12 +363,16 @@ fn type055_mod_smoke_rules() {
     assert!(missile.ag);
     assert_eq!(missile.arm, 2);
     assert!(!missile.proximity);
-    assert_eq!(missile.rot, 60);
+    assert_eq!(missile.rot, 20, "ROT=20 gives a slow V3-like turn");
     assert!(missile.cold_launch);
     assert_eq!(missile.cold_launch_speed, 32);
-    assert_eq!(missile.cold_launch_frames, 12);
+    assert_eq!(missile.cold_launch_frames, 30, "ColdLaunchFrames=30");
+    assert_eq!(missile.course_lock_duration, 15, "CourseLockDuration=15");
+    assert_eq!(missile.acceleration, 2, "Acceleration=2");
     assert!(missile.ranged);
     assert!(!missile.shadow);
+    assert_eq!(missile.trailer.as_deref(), Some("DURASMOKE"));
+    assert_eq!(missile.spawn_delay, 2, "SpawnDelay=2");
     assert!(!missile.subject_to_cliffs);
     assert!(!missile.subject_to_elevation);
     assert!(!missile.subject_to_walls);
@@ -547,7 +579,7 @@ fn type055_mod_smoke_fires_both_slots() {
     assert_eq!(surface_shot.0, 1, "surface ship now selects the VLS slot");
     assert_eq!(surface_shot.1, "T055VLS");
     assert_eq!(surface_shot.2, "T055VLSWH");
-    assert_eq!(surface_shot.3, 50);
+    assert_eq!(surface_shot.3, 200);
     let sub_shot = select_live(typh_id);
     assert_eq!(sub_shot.0, 1, "submerged target never resolves to slot 0");
     assert_eq!(sub_shot.1, "T055VLS");
@@ -563,7 +595,7 @@ fn type055_mod_smoke_fires_both_slots() {
         &mut entities,
         marked_entity(10, "DEST", 5, 5, 600, soviet_id, dest_type),
     );
-    let mut hornet_entity = marked_entity(11, "HORNET", 15, 5, 200, soviet_id, hornet_type);
+    let mut hornet_entity = marked_entity(11, "HORNET", 15, 5, 600, soviet_id, hornet_type);
     hornet_entity.set_category_for_test(EntityCategory::Aircraft);
     hornet_entity.set_is_voxel_for_test(false);
     // Airborne area scans only visit marked aircraft.
@@ -612,7 +644,7 @@ fn type055_mod_smoke_fires_both_slots() {
     for _ in 0..2 {
         let event = EntityDamageEvent::direct_receiver(
             aircraft_id,
-            50,
+            200,
             0,
             attacker_id,
             american_house,
@@ -634,8 +666,8 @@ fn type055_mod_smoke_fires_both_slots() {
     }
     let aircraft_after = entities.health(aircraft_id).unwrap().current();
     assert_eq!(
-        aircraft_after, 100,
-        "two 50-damage VLS hits at 100% vs light should remove 100 HP"
+        aircraft_after, 200,
+        "two 200-damage VLS hits at 100% vs light should remove 400 HP"
     );
 
     for _ in 0..2 {
@@ -652,8 +684,8 @@ fn type055_mod_smoke_fires_both_slots() {
     }
     let ship_vls_after = entities.health(ship_id).unwrap().current();
     assert!(
-        ship_vls_after <= 475 - 74,
-        "two 50-damage VLS hits at 75% vs heavy should remove at least 74 more, got {ship_vls_after}"
+        ship_vls_after <= 475 - 299,
+        "two 200-damage VLS hits at 75% vs heavy should remove at least 299 more, got {ship_vls_after}"
     );
 
     for _ in 0..2 {
@@ -670,8 +702,8 @@ fn type055_mod_smoke_fires_both_slots() {
     }
     let sub_after = entities.health(sub_id).unwrap().current();
     assert!(
-        sub_after <= 600 - 74,
-        "two 50-damage VLS hits at 75% vs heavy should remove at least 74, got {sub_after}"
+        sub_after <= 600 - 299,
+        "two 200-damage VLS hits at 75% vs heavy should remove at least 299, got {sub_after}"
     );
 }
 
@@ -706,10 +738,12 @@ fn type055_mod_smoke_vls_spawn_cold_launch_ejection_and_homing() {
     );
     assert_eq!(spawn.speed_leptons_per_frame, 32);
     let guidance = spawn.guidance.expect("ROT > 0 carries guidance");
-    assert_eq!(guidance.rot, 60);
-    assert_eq!(guidance.cold_launch_frames_remaining, 12);
+    assert_eq!(guidance.rot, 20);
+    assert_eq!(guidance.course_lock_duration, 15);
+    assert_eq!(guidance.acceleration, 2);
+    assert_eq!(guidance.cold_launch_frames_remaining, 30);
     assert_eq!(guidance.cold_launch_speed, 32);
-    assert_eq!(spawn.guidance.expect("guidance copy").cold_launch_frames_remaining, 12);
+    assert_eq!(spawn.guidance.expect("guidance copy").cold_launch_frames_remaining, 30);
 
     let mut store = crate::sim::projectile::ProjectileStore::new();
     let id = store.spawn(100, spawn.clone());
@@ -717,7 +751,7 @@ fn type055_mod_smoke_vls_spawn_cold_launch_ejection_and_homing() {
     let mut target_positions = BTreeMap::new();
     target_positions.insert(target_id, spawn.initial_target_position);
     let dummy = crate::map::resolved_terrain::SharedCellDummy::default();
-    for frame in 1..=12u32 {
+    for frame in 1..=30u32 {
         store
             .advance(frame, &target_positions, None, &dummy, |_, _| None)
             .detonations
@@ -730,11 +764,11 @@ fn type055_mod_smoke_vls_spawn_cold_launch_ejection_and_homing() {
         assert_eq!(projectile.position().z, start.z + frame as i32 * 32);
         assert_eq!(
             projectile.guidance().unwrap().cold_launch_frames_remaining,
-            12 - frame as i32
+            30 - frame as i32
         );
     }
     let mut gained_horizontal = false;
-    for frame in 13..=60u32 {
+    for frame in 31..=300u32 {
         store.advance(frame, &target_positions, None, &dummy, |_, _| None);
         let step = store.get(id).unwrap().velocity().integer_projection();
         if step.x != 0 || step.y != 0 {
@@ -761,6 +795,14 @@ fn type055_mod_smoke_art() {
     assert_eq!(entry.turret_offset, [164, 0, 0]);
     assert_eq!(entry.effective_turret_offset(false), [164, 0, 0]);
     assert_eq!(entry.cameo_picture.as_deref(), Some("T055ICON.png"));
+
+    let missile = art
+        .get("T055VLSArt")
+        .expect("[T055VLSArt] art section parses");
+    assert!(missile.voxel, "VLS missile Voxel=yes");
+    let missile_model = missile.model.as_ref().expect("missile Model= and ModelSize= parse");
+    assert_eq!(missile_model.file, "T055VLSMissile.glb");
+    assert_eq!(missile_model.size, 240, "missile ModelSize=240");
 
     // The same fixed art parses alongside the modded rules.
     let rules = fixture_rules(true);

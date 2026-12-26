@@ -44,6 +44,8 @@ const RUNTIME_FILES: &[&str] = &[
     "ASMVEH.glb",
     "ASMVEH.mask.png",
     "ASMVEHICON.png",
+    "ASMMissile.glb",
+    "ASMMissile.mask.png",
 ];
 
 /// Minimal synthetic stock rules: the six prerequisite buildings, a surface
@@ -69,6 +71,9 @@ PrerequisiteProc=GAREFN\n\
 \n\
 [AircraftTypes]\n\
 0=HORNET\n\
+\n\
+[Animations]\n\
+0=GUNFIRE\n1=DURASMOKE\n\
 \n\
 [Warheads]\n\
 0=SA\n\
@@ -268,6 +273,11 @@ fn asmveh_mod_smoke_rules() {
     assert!(!unit.underwater);
     assert!(!unit.has_turret, "Turret=no");
     assert_eq!(unit.turret_count, 0);
+    assert_eq!(
+        unit.burst_delays,
+        [-1, -1, -1, -1],
+        "BurstDelay0 must not be set on a Burst=1 weapon"
+    );
     assert!(!unit.turret_spins);
     assert!(unit.crusher);
     assert_eq!(unit.threat_posed, 35);
@@ -316,17 +326,19 @@ fn asmveh_mod_smoke_rules() {
     let launcher = weapon("ASMLauncher");
     assert_eq!(
         (launcher.damage, launcher.rof, launcher.range_leptons, launcher.burst),
-        (130, 110, 13 * 256, 1)
+        (300, 180, 13 * 256, 1)
     );
     assert_eq!(launcher.projectile.as_deref(), Some("ASMMissile"));
     assert_eq!(launcher.warhead.as_deref(), Some("ASMWH"));
+    assert_eq!(launcher.anim, ["GUNFIRE"], "launcher carries the stock muzzle flash");
     let launcher_elite = weapon("ASMLauncherE");
     assert_eq!(
         (launcher_elite.damage, launcher_elite.rof, launcher_elite.range_leptons),
-        (150, 100, 13 * 256)
+        (400, 150, 13 * 256)
     );
     assert_eq!(launcher_elite.projectile.as_deref(), Some("ASMMissile"));
     assert_eq!(launcher_elite.warhead.as_deref(), Some("ASMWH"));
+    assert_eq!(launcher_elite.anim, ["GUNFIRE"], "elite launcher carries the muzzle flash");
     // The elite slot resolves to ASMLauncherE at Elite veterancy.
     let elite_record = weapon_for_index(unit, 200, 0).expect("elite primary resolves");
     assert_eq!(elite_record.weapon_id, Some("ASMLauncherE"));
@@ -344,12 +356,16 @@ fn asmveh_mod_smoke_rules() {
     assert!(missile.ag, "AG=yes: surface ships and land targets");
     assert_eq!(missile.arm, 2);
     assert!(!missile.proximity);
-    assert_eq!(missile.rot, 50);
+    assert_eq!(missile.rot, 20, "ROT=20 gives a slow V3-like turn");
     assert!(missile.cold_launch);
     assert_eq!(missile.cold_launch_speed, 32);
-    assert_eq!(missile.cold_launch_frames, 12);
+    assert_eq!(missile.cold_launch_frames, 36, "ColdLaunchFrames=36");
+    assert_eq!(missile.course_lock_duration, 20, "CourseLockDuration=20");
+    assert_eq!(missile.acceleration, 2, "Acceleration=2");
     assert!(missile.ranged);
     assert!(!missile.shadow);
+    assert_eq!(missile.trailer.as_deref(), Some("DURASMOKE"));
+    assert_eq!(missile.spawn_delay, 2, "SpawnDelay=2");
     assert!(!missile.subject_to_cliffs);
     assert!(!missile.subject_to_elevation);
     assert!(!missile.subject_to_walls);
@@ -532,9 +548,9 @@ fn asmveh_mod_smoke_weapon_selection_and_air_legality() {
         let weapon = selected.expect("selected weapon resolves");
         (index, weapon.weapon_id, weapon.warhead.id.clone(), weapon.weapon.damage)
     };
-    assert_eq!(select_live(ship_id), (0, "ASMLauncher", "ASMWH".to_string(), 130));
-    assert_eq!(select_live(tank_id), (0, "ASMLauncher", "ASMWH".to_string(), 130));
-    assert_eq!(select_live(building_id), (0, "ASMLauncher", "ASMWH".to_string(), 130));
+    assert_eq!(select_live(ship_id), (0, "ASMLauncher", "ASMWH".to_string(), 300));
+    assert_eq!(select_live(tank_id), (0, "ASMLauncher", "ASMWH".to_string(), 300));
+    assert_eq!(select_live(building_id), (0, "ASMLauncher", "ASMWH".to_string(), 300));
 
     // Build a Simulation-shaped world for FireSubject (high aircraft vs land).
     let mut sim = Simulation::new();
@@ -600,6 +616,10 @@ fn asmveh_mod_smoke_damage_path() {
         &mut entities,
         marked_entity(2, "DEST", 12, 10, 600, soviet_id, dest_type),
     );
+    let elite_ship_id = insert_live(
+        &mut entities,
+        marked_entity(4, "DEST", 20, 10, 600, soviet_id, dest_type),
+    );
     let mut building_entity =
         marked_entity(3, "GATECH", 9, 10, 1000, soviet_id, gatech_type);
     building_entity.set_category_for_test(EntityCategory::Structure);
@@ -608,7 +628,7 @@ fn asmveh_mod_smoke_damage_path() {
 
     // Native percent parsing chops 110% one ULP below 1.1
     // (`warhead_type.rs` keeps the chopped f64), so the damage kernel's
-    // ftol truncates 130 * 1.1 -> 142 (design's ~143) and 150 * 1.1 -> 164.
+    // ftol truncates 300 * 1.1 -> 329 (design's 330) and 400 * 1.1 -> 439.
     detonate_weapon(
         &rules,
         &mut entities,
@@ -621,20 +641,21 @@ fn asmveh_mod_smoke_damage_path() {
     );
     let ship_after = entities.health(ship_id).unwrap().current();
 
-    // Elite 150 damage x 110% vs heavy truncates to 164 (~165).
+    // Elite 400 damage x ~110% vs heavy truncates to 439 (design's 440) on a
+    // fresh target so the 300-damage hit does not already sink it.
     detonate_weapon(
         &rules,
         &mut entities,
         &mut interner,
         attacker_id,
-        ship_id,
-        12,
+        elite_ship_id,
+        20,
         10,
         "ASMLauncherE",
     );
-    let ship_elite_after = entities.health(ship_id).unwrap().current();
+    let ship_elite_after = entities.health(elite_ship_id).unwrap().current();
 
-    // Building (wood armour): 130 x 85% truncates to 110 (from ~110.5).
+    // Building (wood armour): 300 x ~85% removes about 255.
     detonate_weapon(
         &rules,
         &mut entities,
@@ -647,19 +668,19 @@ fn asmveh_mod_smoke_damage_path() {
     );
     let building_after = entities.health(building_id).unwrap().current();
     let building_damage = 1000 - building_after;
-    assert_eq!(ship_after, 600 - 142, "130 damage at ~110% vs heavy = ~143");
+    assert_eq!(ship_after, 600 - 329, "300 damage at ~110% vs heavy = 330");
     assert_eq!(
         ship_elite_after,
-        ship_after - 164,
-        "150 damage at ~110% vs heavy = ~165"
+        600 - 439,
+        "400 damage at ~110% vs heavy = 440"
     );
     assert!(
-        (110..=111).contains(&building_damage),
-        "130 damage at ~85% vs wood should remove ~110.5 HP, removed {building_damage}"
+        (254..=255).contains(&building_damage),
+        "300 damage at ~85% vs wood should remove ~255 HP, removed {building_damage}"
     );
 
-    // Weak vs infantry: 130 x 5% (none) or 15% (flak) on the stub's heavy
-    // E1 is 30% = 39; check a flak-armour infantry target instead is covered
+    // Weak vs infantry: 300 x 5% (none) or 15% (flak) on the stub's heavy
+    // E1 is 30% = 90; check a flak-armour infantry target instead is covered
     // by the Verses table assertions in the rules smoke test.
 }
 
@@ -694,8 +715,10 @@ fn asmveh_mod_smoke_cold_launch_spawn_and_homing() {
     );
     assert_eq!(spawn.speed_leptons_per_frame, 32);
     let guidance = spawn.guidance.expect("ROT > 0 carries guidance");
-    assert_eq!(guidance.rot, 50);
-    assert_eq!(guidance.cold_launch_frames_remaining, 12);
+    assert_eq!(guidance.rot, 20);
+    assert_eq!(guidance.course_lock_duration, 20);
+    assert_eq!(guidance.acceleration, 2);
+    assert_eq!(guidance.cold_launch_frames_remaining, 36);
     assert_eq!(guidance.cold_launch_speed, 32);
 
     let mut store = crate::sim::projectile::ProjectileStore::new();
@@ -704,7 +727,7 @@ fn asmveh_mod_smoke_cold_launch_spawn_and_homing() {
     let mut target_positions = BTreeMap::new();
     target_positions.insert(target_id, spawn.initial_target_position);
     let dummy = crate::map::resolved_terrain::SharedCellDummy::default();
-    for frame in 1..=12u32 {
+    for frame in 1..=36u32 {
         store
             .advance(frame, &target_positions, None, &dummy, |_, _| None)
             .detonations
@@ -717,11 +740,11 @@ fn asmveh_mod_smoke_cold_launch_spawn_and_homing() {
         assert_eq!(projectile.position().z, start.z + frame as i32 * 32);
         assert_eq!(
             projectile.guidance().unwrap().cold_launch_frames_remaining,
-            12 - frame as i32
+            36 - frame as i32
         );
     }
     let mut gained_horizontal = false;
-    for frame in 13..=60u32 {
+    for frame in 37..=300u32 {
         store.advance(frame, &target_positions, None, &dummy, |_, _| None);
         let step = store.get(id).unwrap().velocity().integer_projection();
         if step.x != 0 || step.y != 0 {
@@ -731,7 +754,7 @@ fn asmveh_mod_smoke_cold_launch_spawn_and_homing() {
     }
     assert!(
         gained_horizontal,
-        "after 12 ejection frames the ASMMissile homes toward its target"
+        "after 36 ejection frames the ASMMissile homes toward its target"
     );
 }
 
@@ -748,6 +771,14 @@ fn asmveh_mod_smoke_art() {
     assert_eq!(entry.turret_offset, [0, 0, 0], "no TurretOffset");
     assert_eq!(entry.effective_turret_offset(false), [0, 0, 0]);
     assert_eq!(entry.cameo_picture.as_deref(), Some("ASMVEHICON.png"));
+
+    let missile = art
+        .get("ASMMissileArt")
+        .expect("[ASMMissileArt] art section parses");
+    assert!(missile.voxel, "missile Voxel=yes");
+    let missile_model = missile.model.as_ref().expect("missile Model= and ModelSize= parse");
+    assert_eq!(missile_model.file, "ASMMissile.glb");
+    assert_eq!(missile_model.size, 240, "missile ModelSize=240");
 
     // The same fixed art parses alongside the modded rules.
     let rules = fixture_rules(true);

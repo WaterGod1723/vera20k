@@ -8,6 +8,9 @@ import zipfile
 
 SOURCE = Path(__file__).resolve().parents[2] / "data" / "Mods" / "HLIFT"
 # Keep the archive independent of working copies, local game INIs and SDK output.
+# HLIFT.glb embeds the body/shadow meshes, rotor_front/rotor_rear child nodes
+# and the single `body` rotor-spin clip; hlift-rules.ini ships the heavy
+# 16-point cargo hold (SizeLimit=6, WalkRate=1, IdleRate=1).
 FILES = frozenset("""
 mod.ini rules.ini art.ini hlift-rules.ini hlift-art.ini
 strings.ini strings.zh-CN.ini

@@ -28,6 +28,8 @@ RUNTIME_FILES = [
     "T055.glb",
     "T055.mask.png",
     "T055ICON.png",
+    "T055VLSMissile.glb",
+    "T055VLSMissile.mask.png",
 ]
 ART_FILES = ["T055.glb", "T055.mask.png", "T055ICON.png"]
 
@@ -531,11 +533,10 @@ EXPECTED_T055 = {
     "NavalTargeting": "1",
     "LandTargeting": "0",
     "SecondaryTargets": "naval,submerged,aircraft,vehicles,buildings",
-    "PrimaryFireFLH": "36,0,61",
-    "SecondaryFireFLH": "-19,0,53",
     "Trainable": "yes",
     "VeteranAbilities": "STRONGER,FIREPOWER,ROF,SIGHT",
     "EliteAbilities": "SELF_HEAL,FIREPOWER,FASTER,STRONGER",
+    "BurstDelay0": "30",
     "Crusher": "no",
     "CrateGoodie": "no",
     "AllowedToStartInMultiplayer": "no",
@@ -553,13 +554,14 @@ EXPECTED_T055 = {
 EXPECTED_WEAPONS = {
     "T055Gun": {"Damage": "125", "ROF": "45", "Range": "9", "Projectile": "T055Shell", "Speed": "100", "Warhead": "T055HE"},
     "T055GunE": {"Damage": "150", "ROF": "36", "Range": "9", "Projectile": "T055Shell", "Speed": "100", "Warhead": "T055HE"},
-    "T055VLS": {"Damage": "50", "Burst": "2", "ROF": "30", "Range": "11", "Projectile": "T055VLSMissile", "Speed": "80", "Warhead": "T055VLSWH"},
-    "T055VLSE": {"Damage": "60", "Burst": "2", "ROF": "24", "Range": "11", "Projectile": "T055VLSMissile", "Speed": "80", "Warhead": "T055VLSWH"},
+    "T055VLS": {"Damage": "200", "Burst": "2", "ROF": "150", "Range": "11", "Projectile": "T055VLSMissile", "Speed": "80", "Warhead": "T055VLSWH", "Anim": "GUNFIRE"},
+    "T055VLSE": {"Damage": "250", "Burst": "2", "ROF": "120", "Range": "11", "Projectile": "T055VLSMissile", "Speed": "80", "Warhead": "T055VLSWH", "Anim": "GUNFIRE"},
 }
 EXPECTED_PROJECTILES = {
     "T055Shell": {"Image": "120MM", "Arcing": "no", "AA": "no", "AG": "yes", "Shadow": "no", "Inviso": "no"},
-    "T055VLSMissile": {"Image": "DRAGON", "AA": "yes", "AG": "yes", "Arm": "2", "Proximity": "no", "ROT": "60",
-                       "ColdLaunch": "yes", "ColdLaunchSpeed": "32", "ColdLaunchFrames": "12",
+    "T055VLSMissile": {"Image": "T055VLSArt", "AA": "yes", "AG": "yes", "Arm": "2", "Proximity": "no", "ROT": "20",
+                       "ColdLaunch": "yes", "ColdLaunchSpeed": "32", "ColdLaunchFrames": "30",
+                       "CourseLockDuration": "15", "Acceleration": "2",
                        "Ranged": "yes", "Shadow": "no", "SubjectToCliffs": "no", "SubjectToElevation": "no",
                        "SubjectToWalls": "no"},
 }
@@ -585,7 +587,19 @@ EXPECTED_GRAPHICS = {
     "TurretOffset": "164",
     "Model": "T055.glb",
     "ModelSize": "820",
+    "PrimaryFireFLH": "36,0,61",
+    "SecondaryFireFLH": "-19,0,53",
     "CameoPicture": "T055ICON.png",
+}
+EXPECTED_MISSILE_GRAPHICS = {
+    "Voxel": "yes",
+    "Model": "T055VLSMissile.glb",
+    "ModelSize": "240",
+    "UseLineTrail": "yes",
+    "LineTrailColor": "60,208,255",
+    "LineTrailColorDecrement": "16",
+    "Trailer": "DURASMOKE",
+    "SpawnDelay": "2",
 }
 OWNER_COUNTRIES = ["British", "French", "Germans", "Americans", "Alliance", "Russians",
                    "Confederation", "Africans", "Arabs", "YuriCountry"]
@@ -666,7 +680,8 @@ def validate_ini(mod_dir):
             else:
                 require_key(section, key, value, "[%s]" % warhead_name)
     # Weapon slot references are complete; unused TC-style keys are absent.
-    for forbidden in ("ammo", "spawns", "dock", "unitreload", "buildlimit", "deathweapon"):
+    for forbidden in ("ammo", "spawns", "dock", "unitreload", "buildlimit", "deathweapon",
+                      "primaryfireflh", "secondaryfireflh"):
         require(forbidden not in unit["keys"], "[T055] should not set %s" % forbidden)
 
     graphics, _ = ini_sections(os.path.join(mod_dir, "t055-graphics.ini"))
@@ -677,6 +692,12 @@ def validate_ini(mod_dir):
     for key in ("Model", "CameoPicture"):
         require(os.path.isfile(os.path.join(mod_dir, art["keys"][key.lower()])),
                 "t055-graphics.ini references missing file %s" % art["keys"][key.lower()])
+    require("t055vlsart" in graphics, "t055-graphics.ini lacks [T055VLSArt]")
+    missile_art = graphics["t055vlsart"]
+    for key, expected in EXPECTED_MISSILE_GRAPHICS.items():
+        require_key(missile_art, key, expected, "t055-graphics.ini [T055VLSArt]")
+    require(os.path.isfile(os.path.join(mod_dir, missile_art["keys"]["model"])),
+            "t055-graphics.ini references missing file %s" % missile_art["keys"]["model"])
 
     for filename, expected in EXPECTED_STRINGS.items():
         sections, _ = ini_sections(os.path.join(mod_dir, filename))
@@ -699,8 +720,8 @@ def validate_scaling(art, unit, bounds):
     offset_m = offset / leptons_per_m
     require(abs(offset_m - TURRET_LENGTH_M) <= 0.05,
             "TurretOffset=%s is %.3f m at ModelSize, expected %.2f m" % (offset, offset_m, TURRET_LENGTH_M))
-    p = [float(x) for x in unit["keys"]["primaryfireflh"].split(",")]
-    s = [float(x) for x in unit["keys"]["secondaryfireflh"].split(",")]
+    p = [float(x) for x in art["keys"]["primaryfireflh"].split(",")]
+    s = [float(x) for x in art["keys"]["secondaryfireflh"].split(",")]
     require(len(p) == 3 and len(s) == 3, "FLH keys must have 3 components")
     require(abs(p[0] / leptons_per_m - PRIMARY_MUZZLE_M) <= 0.25,
             "PrimaryFireFLH forward is %.2f m, expected ~%.2f m" % (p[0] / leptons_per_m, PRIMARY_MUZZLE_M))
@@ -770,6 +791,69 @@ def check_cameo(path):
     return {"bytes": len(data), "luma_std": round(std, 2), "label_pixels": label_pixels}
 
 
+def missile_glb_checks(path):
+    size = os.path.getsize(path)
+    require(size <= GLB_BUDGET, "T055VLSMissile.glb exceeds the 1.5 MiB design budget")
+    gltf, bin_chunk, _raw = parse_glb(path)
+    require(gltf.get("asset", {}).get("version") == "2.0", "missile asset.version must be 2.0")
+    require(not gltf.get("extensionsRequired"), "missile GLB must not require extensions")
+    for ext in FORBIDDEN_EXTENSIONS:
+        require(ext not in gltf.get("extensionsUsed", []), "forbidden extension in missile GLB: %s" % ext)
+    nodes = gltf.get("nodes", [])
+    require(len(nodes) == 1 and nodes[0].get("name") == "body",
+            "missile GLB must contain only the body node")
+    for field in ("translation", "rotation", "scale", "matrix"):
+        require(field not in nodes[0], "missile body must keep identity transform")
+    require(len(gltf.get("materials", [])) == 1, "missile GLB must have one material")
+    pbr = gltf["materials"][0].get("pbrMetallicRoughness", {})
+    require("baseColorTexture" in pbr, "missile material has no baseColorTexture")
+    images = gltf.get("images", [])
+    require(len(images) == 1 and images[0].get("mimeType") == "image/png",
+            "missile GLB must embed one PNG atlas")
+    view = gltf["bufferViews"][images[0]["bufferView"]]
+    start = int(view.get("byteOffset", 0))
+    png = png_header(bin_chunk[start:start + int(view["byteLength"])])
+    require((png["width"], png["height"]) == (128, 128),
+            "missile atlas must be 128x128, found %dx%d" % (png["width"], png["height"]))
+    triangles = 0
+    for mesh in gltf.get("meshes", []):
+        for prim in mesh.get("primitives", []):
+            require(prim.get("mode", 4) == 4, "missile primitive must be triangles")
+            attrs = prim.get("attributes", {})
+            for needed in ("POSITION", "NORMAL", "TEXCOORD_0"):
+                require(needed in attrs, "missile primitive lacks %s" % needed)
+            triangles += int(gltf["accessors"][prim["indices"]]["count"]) // 3
+    require(100 <= triangles <= 10000, "missile triangle count %d outside 100..10000" % triangles)
+    bounds = glb_bounds(path)
+    require("body" in bounds, "missile GLB lacks body bounds")
+    body = bounds["body"]
+    require(abs(body["size"][2] - 5.28) <= 0.05,
+            "missile body length %.3f m, expected 5.28 m" % body["size"][2])
+    require(abs(body["size"][0] - 1.38) <= 0.05 and abs(body["size"][1] - 1.38) <= 0.05,
+            "missile fin span %.3f x %.3f m, expected 1.38 x 1.38 m" % (body["size"][0], body["size"][1]))
+    return {"bytes": size, "triangles": triangles, "length_m": round(body["size"][2], 3)}
+
+
+def missile_mask_checks(path):
+    data = open(path, "rb").read()
+    png = decode_png(data)
+    require((png["width"], png["height"]) == (128, 128),
+            "T055VLSMissile.mask.png must be 128x128, got %dx%d" % (png["width"], png["height"]))
+    raw = png["data"]
+    unlit = lit = 0
+    for i in range(0, len(raw), 4):
+        r, g, b, a = raw[i], raw[i + 1], raw[i + 2], raw[i + 3]
+        require(a == 255 and r == 0 and b == 0, "missile mask must be RGBA with red/blue zero")
+        if g == 255:
+            unlit += 1
+        elif g == 0:
+            lit += 1
+        else:
+            raise ValidationError("missile mask green must be 0 or 255")
+    require(unlit >= 1000 and lit >= 1000, "missile mask lacks lit/unlit tile pixels")
+    return {"bytes": len(data), "unlit": unlit, "lit": lit}
+
+
 def validate_art_dir(folder):
     for name in ART_FILES:
         path = os.path.join(folder, name)
@@ -806,11 +890,15 @@ def validate_mod(folder, compare=None):
     bounds = glb_bounds(os.path.join(folder, "T055.glb"))
     validate_scaling(art, unit, bounds)
     glb, mask, cameo = validate_art_dir(folder)
+    missile = missile_glb_checks(os.path.join(folder, "T055VLSMissile.glb"))
+    missile_mask = missile_mask_checks(os.path.join(folder, "T055VLSMissile.mask.png"))
     print("INI: [T055] and weapon/projectile/warhead sections resolve")
     print("scaling: ModelSize=820 TurretOffset=164 FLH=36,0,61 / -19,0,53 consistent with 180.0 m body")
     print("GLB: %s" % json.dumps(glb, sort_keys=True))
     print("mask: %s" % json.dumps(mask, sort_keys=True))
     print("cameo: %s" % json.dumps(cameo, sort_keys=True))
+    print("missile GLB: %s" % json.dumps(missile, sort_keys=True))
+    print("missile mask: %s" % json.dumps(missile_mask, sort_keys=True))
     for name in RUNTIME_FILES:
         path = os.path.join(folder, name)
         print("  %-20s %8d bytes  sha256 %s" % (name, os.path.getsize(path), file_sha256(path)[:16]))

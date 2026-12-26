@@ -12,6 +12,7 @@ FILES = frozenset("""
 mod.ini rules.ini art.ini asm-rules.ini asm-art.ini
 strings.ini strings.zh-CN.ini
 ASMVEH.glb ASMVEH.mask.png ASMVEHICON.png
+ASMMissile.glb ASMMissile.mask.png
 """.split())
 
 

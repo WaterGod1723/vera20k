@@ -4,10 +4,14 @@ Run:
     blender.exe -b --factory-startup --python tools/mheli/build_art.py -- --out data/Mods/MHELI
 
 Outputs (all original, procedurally generated; no external images or fonts):
-    MHELI.glb       binary glTF 2.0 model, nodes body/shadow, embedded
-                    512x512 base-colour atlas
-    MHELI.mask.png  512x512 RGBA house-colour (red) / unlit (green) mask
-    MHELIICON.png   120x96 RGBA opaque cameo (2x the 60x48 game canvas)
+    MHELI.glb             binary glTF 2.0 model, nodes body/shadow plus the
+                          body's rotor_main/rotor_tail children and the body
+                          clip that spins them, embedded 512x512 atlas
+    MHELI.mask.png        512x512 RGBA house-colour (red) / unlit (green) mask
+    MHELIICON.png         120x96 RGBA opaque cameo (2x the 60x48 game canvas)
+    MHeliMissile.glb      projectile model, single body node, embedded 128x128
+                          atlas, forward along glTF +Z
+    MHeliMissile.mask.png 128x128 RGBA unlit-flame mask sidecar
 
 Blender axes used while modelling: forward/nose = -Y, port +X, up +Z, metres.
 The glTF exporter with +Y up maps Blender (x, y, z) to glTF (x, z, -y), so
@@ -507,14 +511,31 @@ def build_engines(body):
 
 
 def build_rotor(body):
-    hub = (0.0, -0.50)
+    """Static mast and hub; the blades live in the animated rotor_main node."""
     add_cylinder(body, (0.0, -0.50, 2.96), (0.0, -0.50, 3.90), 0.20, 0.14, 12, TILES["dark"])
     add_cylinder(body, (0.0, -0.50, 3.86), (0.0, -0.50, 4.08), 0.34, 0.30, 16, TILES["metal"])
     add_cylinder(body, (0.0, -0.50, 4.08), (0.0, -0.50, 4.14), 0.18, 0.11, 12, TILES["dark"])
+
+
+def build_main_rotor():
+    """Four main blades in rotor_main's hub-centred local space."""
+    rotor = Part("rotor_main")
+    hub = (0.0, 0.0)
     # Four main blades at 0/90/180/270 degrees with red house-colour tips.
     for dx, dy in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
-        add_blade(body, hub, dx, dy, 6.30, 0.26, 0.54, 4.02, 4.10,
+        add_blade(rotor, hub, dx, dy, 6.30, 0.26, 0.54, -0.04, 0.04,
                   TILES["rotor"], TILES["red"])
+    return rotor
+
+
+def build_tail_rotor():
+    """Two crossing tail blades centred on its hub, spinning about +X."""
+    rotor = Part("rotor_tail")
+    add_box(rotor, -0.04, 0.04, -0.05, 0.05, -0.85, 0.85, TILES["rotor"])
+    add_box(rotor, -0.04, 0.04, -0.85, 0.85, -0.05, 0.05, TILES["rotor"])
+    add_box(rotor, -0.044, 0.044, -0.05, 0.05, 0.75, 0.85, TILES["red"])
+    add_box(rotor, -0.044, 0.044, -0.85, -0.75, -0.05, 0.05, TILES["red"])
+    return rotor
 
 
 def add_blade(part, hub, dx, dy, length, chord_root, chord_tip, z0, z1, tile, tip_tile):
@@ -642,15 +663,10 @@ def build_tail(body):
         x0, x1 = sorted((side * 1.16, side * 1.36))
         add_box(body, x0, x1, 5.72, 6.54, 2.218, 2.342, TILES["red"], top_tile=TILES["red"], bottom=True)
 
-    # Tail rotor on the port side of the fin, top at Z=4.20.
-    tx0, tx1 = 0.12, 0.20
-    add_box(body, tx0, tx1, 6.16, 6.26, 2.50, 4.20, TILES["rotor"])
-    add_box(body, tx0, tx1, 5.30, 7.00, 3.30, 3.40, TILES["rotor"])
+    # Tail rotor housing on the port side of the fin; the blades are in the
+    # animated rotor_tail child node.
     add_cylinder(body, (0.09, 6.15, 3.35), (0.25, 6.15, 3.35), 0.14, 0.14,
                  12, TILES["dark"], smooth=True, caps=True)
-    # Tail rotor blade tips in house colour.
-    add_box(body, tx0 - 0.004, tx1 + 0.004, 6.16, 6.26, 4.08, 4.20, TILES["red"])
-    add_box(body, tx0 - 0.004, tx1 + 0.004, 5.30, 5.42, 3.30, 3.40, TILES["red"])
 
 
 def build_skids(body):
@@ -821,6 +837,332 @@ def canonicalize_glb(path):
         handle.write(bytes(out))
 
 
+
+def inject_rotor_animation(path, specs):
+    """Append one ``body`` clip with a rotation channel per rotor node.
+
+    ``specs`` is ``(node_name, axis, keys, symmetry_blades)``. Keys cover one
+    blade-symmetry period so frame ``k`` (the HVA body counter modulo the key
+    count) steps the rotor evenly around its axis, matching the engine's
+    node-animation playback.
+    """
+    data = open(path, "rb").read()
+    magic, version, length = struct.unpack_from("<4sII", data, 0)
+    assert magic == b"glTF" and version == 2 and length == len(data)
+    pos = 12
+    chunks = {}
+    while pos + 8 <= len(data):
+        clen, ctype = struct.unpack_from("<I4s", data, pos)
+        chunks[ctype] = data[pos + 8:pos + 8 + clen]
+        pos += 8 + clen
+    gltf = json.loads(chunks[b"JSON"].decode("utf-8"))
+    bin_out = bytearray(chunks.get(b"BIN\x00", b""))
+    nodes = gltf.get("nodes", [])
+    by_name = {node.get("name"): index for index, node in enumerate(nodes)}
+
+    def add_view(raw):
+        while len(bin_out) % 4:
+            bin_out.append(0)
+        offset = len(bin_out)
+        bin_out.extend(raw)
+        index = len(gltf.setdefault("bufferViews", []))
+        gltf["bufferViews"].append({
+            "buffer": 0,
+            "byteOffset": offset,
+            "byteLength": len(raw),
+        })
+        return index
+
+    def add_accessor(view, count, kind, bounds=None):
+        accessor = {
+            "bufferView": view,
+            "componentType": 5126,
+            "count": count,
+            "type": kind,
+        }
+        if bounds is not None:
+            accessor["min"], accessor["max"] = bounds
+        index = len(gltf.setdefault("accessors", []))
+        gltf["accessors"].append(accessor)
+        return index
+
+    max_keys = max(spec[2] for spec in specs)
+    times = [float(index) for index in range(max_keys)]
+    time_accessor = add_accessor(
+        add_view(struct.pack("<%df" % len(times), *times)),
+        len(times), "SCALAR", ([times[0]], [times[-1]])
+    )
+    channels = []
+    samplers = []
+    for node_name, axis, keys, symmetry in specs:
+        if node_name not in by_name:
+            continue
+        angle_step = 2.0 * math.pi / (float(symmetry) * float(keys))
+        quats = []
+        for key in range(keys):
+            half = key * angle_step * 0.5
+            sine, cosine = math.sin(half), math.cos(half)
+            if axis == "X":
+                quats.extend((sine, 0.0, 0.0, cosine))
+            elif axis == "Y":
+                quats.extend((0.0, sine, 0.0, cosine))
+            else:
+                quats.extend((0.0, 0.0, sine, cosine))
+        out_accessor = add_accessor(
+            add_view(struct.pack("<%df" % len(quats), *quats)), keys, "VEC4"
+        )
+        samplers.append({
+            "input": time_accessor,
+            "interpolation": "LINEAR",
+            "output": out_accessor,
+        })
+        channels.append({
+            "sampler": len(samplers) - 1,
+            "target": {"node": by_name[node_name], "path": "rotation"},
+        })
+    gltf["animations"] = [{
+        "name": "body",
+        "channels": channels,
+        "samplers": samplers,
+    }]
+    gltf.setdefault("buffers", [{"byteLength": 0}])[0]["byteLength"] = len(bin_out)
+    json_bytes = json.dumps(gltf, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    json_bytes += b" " * ((4 - len(json_bytes) % 4) % 4)
+    out = bytearray()
+    out += struct.pack("<4sII", b"glTF", 2, 0)
+    out += struct.pack("<I4s", len(json_bytes), b"JSON") + json_bytes
+    padded = bytes(bin_out) + b"\x00" * ((4 - len(bin_out) % 4) % 4)
+    out += struct.pack("<I4s", len(padded), b"BIN\x00") + padded
+    struct.pack_into("<I", out, 8, len(out))
+    with open(path, "wb") as handle:
+        handle.write(bytes(out))
+
+
+# ---------------------------------------------------------------------------
+# MHeliMissile: original procedural projectile model
+# ---------------------------------------------------------------------------
+MISSILE_ATLAS = 128
+MISSILE_TILE = 32
+MISSILE_UNLIT = {"accent", "accent2", "nozzle_glow", "flame_outer", "flame_core"}
+MISSILE_PALETTE = {
+    "body": (112, 124, 112),
+    "body2": (74, 84, 78),
+    "nose": (236, 226, 200),
+    "accent": (208, 58, 42),
+    "accent2": (255, 196, 84),
+    "fin": (70, 80, 74),
+    "nozzle": (48, 46, 44),
+    "nozzle_glow": (255, 204, 118),
+    "flame_outer": (255, 108, 24),
+    "flame_core": (255, 246, 198),
+}
+MISSILE_TILE_ORDER = [
+    "body", "body2", "nose", "accent", "accent2", "fin", "nozzle", "nozzle_glow",
+    "flame_outer", "flame_core",
+]
+
+
+def missile_tile_rect(name):
+    index = MISSILE_TILE_ORDER.index(name)
+    col, row = index % 4, index // 4
+    x0, y0 = col * MISSILE_TILE + 1, row * MISSILE_TILE + 1
+    x1, y1 = col * MISSILE_TILE + MISSILE_TILE - 1, row * MISSILE_TILE + MISSILE_TILE - 1
+    scale = float(MISSILE_ATLAS)
+    return x0 / scale, 1.0 - y1 / scale, x1 / scale, 1.0 - y0 / scale
+
+
+def make_missile_textures():
+    atlas = np.zeros((MISSILE_ATLAS, MISSILE_ATLAS, 4), dtype=np.uint8)
+    atlas[..., 3] = 255
+    mask = np.zeros_like(atlas)
+    mask[..., 3] = 255
+    for index, name in enumerate(MISSILE_TILE_ORDER):
+        col, row = index % 4, index // 4
+        x0, y0 = col * MISSILE_TILE, row * MISSILE_TILE
+        base = np.array(MISSILE_PALETTE[name], dtype=np.float32)
+        rng = np.random.RandomState(220 + index)
+        yy, xx = np.mgrid[0:MISSILE_TILE, 0:MISSILE_TILE].astype(np.float32)
+        shade = 1.0 + 0.14 * (1.0 - (xx + yy) / (2.0 * MISSILE_TILE - 2.0)) - 0.07
+        tile = np.clip(base[None, None, :] * shade[..., None]
+                       + rng.normal(0.0, 1.6, (MISSILE_TILE, MISSILE_TILE, 1)), 0, 255)
+        atlas[y0:y0 + MISSILE_TILE, x0:x0 + MISSILE_TILE, :3] = tile.astype(np.uint8)
+        if name in MISSILE_UNLIT:
+            mask[y0:y0 + MISSILE_TILE, x0:x0 + MISSILE_TILE, 1] = 255
+    # Red identification bands on the structural tiles.
+    for name, band in (("body", (208, 58, 42)), ("body2", (208, 58, 42))):
+        index = MISSILE_TILE_ORDER.index(name)
+        col, row = index % 4, index // 4
+        y = row * MISSILE_TILE + MISSILE_TILE // 2
+        atlas[y - 2:y + 2, col * MISSILE_TILE:col * MISSILE_TILE + MISSILE_TILE, :3] = band
+    return atlas, mask
+
+
+class MissileBuilder:
+    def __init__(self):
+        self.verts, self.faces, self.uvs, self.smooth = [], [], [], []
+
+    def vert(self, p):
+        self.verts.append((float(p[0]), float(p[1]), float(p[2])))
+        return len(self.verts) - 1
+
+    def face(self, indices, tile, smooth=True, uvs=None):
+        if uvs is None:
+            u0, v0, u1, v1 = missile_tile_rect(tile)
+            uvs = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)][:len(indices)]
+        self.faces.append(tuple(indices))
+        self.uvs.append([(float(u), float(v)) for u, v in uvs])
+        self.smooth.append(bool(smooth))
+
+    def ring(self, y, radius, segments=20):
+        return [
+            self.vert((radius * math.cos(2.0 * math.pi * i / segments), y,
+                       radius * math.sin(2.0 * math.pi * i / segments)))
+            for i in range(segments)
+        ]
+
+    def tube(self, stations, segments=20):
+        rings = [self.ring(y, radius, segments) for y, radius, _tile in stations]
+        for i in range(len(stations) - 1):
+            tile = stations[i][2]
+            a, b = rings[i], rings[i + 1]
+            u0, v0, u1, v1 = missile_tile_rect(tile)
+            for j in range(segments):
+                k = (j + 1) % segments
+                uv = [
+                    (u0 + (u1 - u0) * j / segments, v0),
+                    (u0 + (u1 - u0) * (j + 1) / segments, v0),
+                    (u0 + (u1 - u0) * (j + 1) / segments, v1),
+                    (u0 + (u1 - u0) * j / segments, v1),
+                ]
+                self.face([a[j], a[k], b[k], b[j]], tile, True, uv)
+        last, tile = rings[-1], stations[-1][2]
+        center = self.vert((0.0, stations[-1][0], 0.0))
+        u0, v0, u1, v1 = missile_tile_rect(tile)
+        for j in range(segments):
+            k = (j + 1) % segments
+            self.face([center, last[j], last[k]], tile, False,
+                      [(0.5 * (u0 + u1), 0.5 * (v0 + v1)), (u0, v0), (u1, v0)])
+        if stations[0][1] > 0.01:
+            first, tile = rings[0], stations[0][2]
+            center = self.vert((0.0, stations[0][0], 0.0))
+            u0, v0, u1, v1 = missile_tile_rect(tile)
+            for j in range(segments):
+                k = (j + 1) % segments
+                self.face([center, first[k], first[j]], tile, False,
+                          [(0.5 * (u0 + u1), 0.5 * (v0 + v1)), (u0, v0), (u1, v0)])
+
+    def fin(self, angle, y0, y1, r0, r1, thickness, tile):
+        ca, sa = math.cos(angle), math.sin(angle)
+        tx, tz = -sa, ca
+        profile = [(r0, y0), (r1, y0 + 0.28 * (y1 - y0)),
+                   (r1, y1 - 0.08 * (y1 - y0)), (r0, y1)]
+        half = thickness * 0.5
+        left = [self.vert((r * ca + tx * half, y, r * sa + tz * half)) for r, y in profile]
+        right = [self.vert((r * ca - tx * half, y, r * sa - tz * half)) for r, y in profile]
+        self.face(list(reversed(left)), tile, False)
+        self.face(right, tile, False)
+        for i in range(4):
+            j = (i + 1) % 4
+            self.face([left[i], left[j], right[j], right[i]], tile, False)
+
+
+def build_missile_builder():
+    b = MissileBuilder()
+    stations = [
+        (-2.00, 0.015, "nose"), (-1.78, 0.150, "nose"), (-1.34, 0.280, "nose"),
+        (-1.12, 0.305, "accent"), (-0.98, 0.305, "body"), (0.18, 0.305, "body"),
+        (0.30, 0.315, "accent2"), (0.40, 0.305, "body"), (1.18, 0.298, "body2"),
+        (1.34, 0.288, "accent"), (1.46, 0.272, "body2"), (1.66, 0.245, "nozzle"),
+        (1.84, 0.215, "nozzle_glow"), (1.90, 0.195, "nozzle_glow"),
+    ]
+    b.tube(stations, segments=20)
+    for i in range(4):
+        angle = math.pi * 0.25 + i * math.pi * 0.5
+        b.fin(angle, 0.58, 1.84, 0.27, 0.94, 0.065, "fin")
+        b.fin(angle, -1.02, -0.66, 0.30, 0.56, 0.05, "accent2")
+    b.tube([(1.86, 0.19, "flame_outer"), (2.16, 0.23, "flame_outer"),
+            (2.62, 0.14, "flame_outer"), (3.28, 0.012, "flame_outer")], segments=16)
+    b.tube([(1.86, 0.12, "flame_core"), (2.10, 0.145, "flame_core"),
+            (2.46, 0.08, "flame_core"), (2.78, 0.008, "flame_core")], segments=16)
+    return b
+
+
+def build_missile_art(out_dir, preview_path=None):
+    atlas, mask = make_missile_textures()
+    scene = reset_scene()
+    image = bpy.data.images.new("MHeliMissileAtlas", width=MISSILE_ATLAS,
+                                height=MISSILE_ATLAS, alpha=True, float_buffer=False)
+    image.colorspace_settings.name = "sRGB"
+    flipped = np.flipud(atlas).astype(np.float32) / 255.0
+    image.pixels.foreach_set(np.ascontiguousarray(flipped).reshape(-1))
+    image.update()
+    image.file_format = "PNG"
+    image.pack()
+    material = bpy.data.materials.new("MHeliMissileAtlas")
+    material.use_nodes = True
+    nodes = material.node_tree.nodes
+    bsdf = nodes.get("Principled BSDF")
+    tex = nodes.new("ShaderNodeTexImage")
+    tex.image = image
+    tex.interpolation = "Linear"
+    if bsdf is not None:
+        bsdf.inputs["Base Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+        bsdf.inputs["Roughness"].default_value = 0.5
+        if "Metallic" in bsdf.inputs:
+            bsdf.inputs["Metallic"].default_value = 0.25
+        material.node_tree.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+
+    builder = build_missile_builder()
+    mesh = bpy.data.meshes.new("body")
+    mesh.from_pydata(builder.verts, [], builder.faces)
+    mesh.update()
+    uv_layer = mesh.uv_layers.new(name="UVMap")
+    for poly_index, poly in enumerate(mesh.polygons):
+        poly.use_smooth = builder.smooth[poly_index]
+        for corner, uv in zip(poly.loop_indices, builder.uvs[poly_index]):
+            uv_layer.data[corner].uv = uv
+    mesh.materials.append(material)
+    obj = bpy.data.objects.new("body", mesh)
+    scene.collection.objects.link(obj)
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.mesh.normals_make_consistent(inside=False)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    obj.select_set(False)
+
+    glb_path = os.path.join(out_dir, "MHeliMissile.glb")
+    export_glb(glb_path, [obj])
+    canonicalize_glb(glb_path)
+    with open(os.path.join(out_dir, "MHeliMissile.mask.png"), "wb") as handle:
+        handle.write(png_bytes(mask))
+    print("MHeliMissile wrote %s (%d bytes)" % (glb_path, os.path.getsize(glb_path)))
+
+    if preview_path:
+        os.makedirs(os.path.dirname(os.path.abspath(preview_path)), exist_ok=True)
+        cam_data = bpy.data.cameras.new("MissilePreviewCam")
+        cam_data.type = "ORTHO"
+        cam_data.ortho_scale = 6.4
+        cam = bpy.data.objects.new("MissilePreviewCam", cam_data)
+        scene.collection.objects.link(cam)
+        cam.location = (3.5, -6.0, 2.6)
+        cam.rotation_euler = (Vector((0.0, 0.35, 0.0)) - cam.location).to_track_quat("-Z", "Y").to_euler()
+        scene.camera = cam
+        scene.render.engine = "BLENDER_WORKBENCH"
+        scene.render.resolution_x = 480
+        scene.render.resolution_y = 320
+        scene.render.film_transparent = False
+        scene.render.image_settings.file_format = "PNG"
+        scene.render.image_settings.color_mode = "RGBA"
+        scene.render.filepath = os.path.abspath(preview_path)
+        shading = scene.display.shading
+        shading.light = "STUDIO"
+        shading.color_type = "TEXTURE"
+        shading.show_cavity = True
+        bpy.ops.render.render(write_still=True)
+
+
 # ---------------------------------------------------------------------------
 # Cameo / preview render (Workbench, deterministically composited)
 # ---------------------------------------------------------------------------
@@ -962,10 +1304,16 @@ def main():
     scene = reset_scene()
     material, _image = make_material(atlas)
 
-    parts = [build_body(), build_shadow()]
+    parts = [build_body(), build_shadow(), build_main_rotor(), build_tail_rotor()]
     objects = {}
     for part in parts:
         objects[part.name] = part_to_object(part, material)
+    # Rotor parts are body children placed at their hub origins; their mesh
+    # vertices are hub-local so the body clip spins them about the mast.
+    objects["rotor_main"].parent = objects["body"]
+    objects["rotor_main"].location = (0.0, -0.50, 4.06)
+    objects["rotor_tail"].parent = objects["body"]
+    objects["rotor_tail"].location = (0.16, 6.15, 3.35)
     tri_total = sum(max(1, len(p.vertices) - 2) for o in objects.values() for p in o.data.polygons)
     vert_total = sum(len(o.data.vertices) for o in objects.values())
     print("MHELI parts: %d triangles, %d source vertices" % (tri_total, vert_total))
@@ -975,7 +1323,14 @@ def main():
         handle.write(png_bytes(mask))
 
     glb_path = os.path.join(out_dir, "MHELI.glb")
-    export_glb(glb_path, [objects["body"], objects["shadow"]])
+    export_glb(glb_path, [
+        objects["body"], objects["shadow"],
+        objects["rotor_main"], objects["rotor_tail"],
+    ])
+    inject_rotor_animation(glb_path, [
+        ("rotor_main", "Y", 8, 4),
+        ("rotor_tail", "X", 8, 2),
+    ])
     canonicalize_glb(glb_path)
 
     # Cameo render: hide the flat shadow planform from the beauty render.
@@ -1021,6 +1376,11 @@ def main():
     for name in ("MHELI.glb", "MHELI.mask.png", "MHELIICON.png"):
         path = os.path.join(out_dir, name)
         print("MHELI wrote %s (%d bytes)" % (name, os.path.getsize(path)))
+    missile_preview = None
+    if args.preview:
+        root, ext = os.path.splitext(args.preview)
+        missile_preview = root + "-missile" + ext
+    build_missile_art(out_dir, missile_preview)
 
 
 if __name__ == "__main__":
