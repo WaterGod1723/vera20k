@@ -1827,6 +1827,11 @@ pub(in crate::sim::world) fn steady_due_handler(
             }
             match entity.category() {
                 EntityCategory::Unit => {
+                    // Opt-in AutoScout units must run the serial Guard handler
+                    // so the idle scouting hook can pick a shrouded destination.
+                    if object.auto_scout {
+                        return None;
+                    }
                     if view.slave_managers.get(id).is_some()
                         || object.harvester
                         || crate::sim::mcv_deploy::guard_queues_unload(
@@ -4068,6 +4073,65 @@ pub(super) fn evaluate_foot_guard_cadence(
                 .is_some_and(|kind| kind.distributed_fire)
     }) {
         return MissionHandlerEvaluation { delay: 0, queue };
+    }
+    if queue.is_none() {
+        let scout = sim.substrate.entities.get(id).and_then(|entity| {
+            if entity.category() != EntityCategory::Unit
+                || sim.substrate.entities.attack_target_of(id).is_some()
+                || entity.navigation.nav_com().is_some()
+            {
+                return None;
+            }
+            let object = sim.interner.object_type(entity.type_ref(), rules)?;
+            if !object.auto_scout {
+                return None;
+            }
+            let owner = entity.owner();
+            if !sim
+                .houses
+                .get(&owner)
+                .is_some_and(|house| !house.map_is_clear())
+            {
+                return None;
+            }
+            Some((
+                owner,
+                object.speed_type,
+                object.movement_zone,
+                (entity.position.rx(), entity.position.ry()),
+            ))
+        });
+        if let Some((owner, speed_type, movement_zone, origin)) = scout
+            && let Some(terrain) = sim.map.resolved_terrain.as_ref()
+            && let Some(cell) = crate::sim::find_nearby_cell::auto_scout_destination_cell(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                &sim.substrate.occupancy,
+                &sim.substrate.raw_cell_occupation,
+                &sim.fog,
+                owner,
+                speed_type,
+                movement_zone,
+                terrain,
+                sim.map.overlay_grid.as_ref(),
+                sim.map.zone_grid.as_ref(),
+                origin,
+            )
+            && sim
+                .assign_destination_represented(
+                    id,
+                    Some(crate::sim::components::NavTargetRef::cell(cell.0, cell.1)),
+                    rules,
+                    &mut ctx.effects,
+                )
+                .is_ok()
+        {
+            sim.apply_call_follow_ups(rules, &mut ctx.effects);
+            return MissionHandlerEvaluation {
+                delay: rate_epilogue(rules, mission, &mut sim.scenario_rng),
+                queue: Some(MissionType::Move),
+            };
+        }
     }
     MissionHandlerEvaluation {
         delay: rate_epilogue(rules, mission, &mut sim.scenario_rng),

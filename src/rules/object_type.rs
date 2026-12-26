@@ -3443,6 +3443,10 @@ pub struct ObjectType {
     /// so a `DetectDisguise=yes` building without this key stamps no cells —
     /// stock YAPSYT and NAPSYB are exactly that case; only NAPSIS (15) deposits.
     pub detect_disguise_range: u8,
+    /// Opt-in VERA `AutoScout=` (default false). A `Unit` with this set
+    /// automatically moves toward the nearest shrouded passable cell when its
+    /// Guard mission is idle and its owner's map is not yet clear.
+    pub auto_scout: bool,
     /// `NoShadow=` — TechnoType+0xD98, constructor false at0x71160D.
     /// ReadINI0x715087..0x7150A2 reads exact key0x8436E0 through
     /// ReadBool0x5295F0 with the prior byte as its default on every rules pass.

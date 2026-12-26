@@ -2229,6 +2229,7 @@ impl ObjectType {
             detect_disguise_range: section
                 .read_int("DetectDisguiseRange", 0)
                 .clamp(0, u8::MAX as i32) as u8,
+            auto_scout: section.read_bool("AutoScout", false),
             no_shadow: section.read_bool("NoShadow", false),
             cloakable: section.read_bool("Cloakable", false),
             cloaking_speed: section.read_int("CloakingSpeed", 7),

@@ -57,6 +57,40 @@ fn a_part_that_folds_nothing_keeps_the_digest_and_its_tag_goes_in_with_a_value()
 /// A save may lack only the newest parts, and only those added under its own
 /// layout: every part added under an older layout predates every save
 /// written in a later one.
+/// VERA-only `AutoScout=` folds only when a type sets it; absent or false
+/// keeps the stock digest.
+#[test]
+fn auto_scout_folds_only_when_a_type_sets_it() {
+    let load = |auto: &str| {
+        let ini = IniFile::from_str(&format!(
+            "[General]\nProbe=1\n[VehicleTypes]\n0=ASCT\n[ASCT]\nStrength=100\n{auto}"
+        ));
+        RuleSet::from_ini(&ini).expect("auto-scout fixture parses")
+    };
+    let off = load("");
+    let explicit_off = load("AutoScout=no\n");
+    let on = load("AutoScout=yes\n");
+    assert!(!off.object("ASCT").expect("ASCT").auto_scout);
+    assert!(!explicit_off.object("ASCT").expect("ASCT").auto_scout);
+    assert!(on.object("ASCT").expect("ASCT").auto_scout);
+
+    let off_source = off.source_ini_hash;
+    let mut explicit_off = explicit_off;
+    explicit_off.source_ini_hash = off_source;
+    assert_eq!(
+        off.simulation_config_hash(),
+        explicit_off.simulation_config_hash(),
+        "explicit AutoScout=no folds nothing"
+    );
+    let mut on = on;
+    on.source_ini_hash = off_source;
+    assert_ne!(
+        off.simulation_config_hash(),
+        on.simulation_config_hash(),
+        "AutoScout=yes folds the type into the digest"
+    );
+}
+
 #[test]
 fn a_save_check_drops_only_the_newest_parts_of_the_save_layout() {
     let rules = RuleSet::from_ini(&IniFile::from_str("[General]\n")).unwrap();

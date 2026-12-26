@@ -107,6 +107,7 @@ mod rvan_mod_tests;
 mod mheli_mod_tests;
 mod hlift_mod_tests;
 mod drill_mod_tests;
+mod asct_mod_tests;
 
 fn infantry_fire_frame_rules() -> RuleSet {
     infantry_fire_frame_rules_with("")

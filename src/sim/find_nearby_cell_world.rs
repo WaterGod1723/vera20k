@@ -100,6 +100,83 @@ pub(crate) fn nearby_shrouded_cell(
     ))
 }
 
+/// First passable unoccupied shrouded cell in Chebyshev rings around
+/// `origin`, same movement zone as the mover. Deterministic: scans rings in
+/// square-ring order and returns the first match without drawing RNG. Used by
+/// the opt-in `AutoScout=` idle Guard hook.
+pub fn auto_scout_destination_cell(
+    playfield_bounds: Option<crate::sim::cell_rect::PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    occupancy: &OccupancyGrid,
+    raw_occupation: &RawCellOccupationGrid,
+    fog: &FogState,
+    owner: crate::sim::intern::InternedId,
+    speed_type: SpeedType,
+    movement_zone: MovementZone,
+    terrain: &ResolvedTerrainGrid,
+    overlays: Option<&OverlayGrid>,
+    zone_grid: Option<&ZoneGrid>,
+    origin: (u16, u16),
+) -> Option<(u16, u16)> {
+    let (width, height) = map_size_diamond(playfield_bounds, playfield_size_height)?;
+    let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
+    let zone = zone_grid
+        .and_then(|zones| zones.get_zone_id_native(terrain, origin, movement_zone, false))
+        .filter(|&zone| zone != u32::MAX && zone != 0xFFFF);
+    for radius in 0..map_owned_radius_cap(width, height) {
+        for (x, y) in square_ring_cells(
+            (i32::from(origin.0 as i16), i32::from(origin.1 as i16)),
+            i32::from(radius),
+        ) {
+            if x < 0 || y < 0 {
+                continue;
+            }
+            if !crate::sim::cell_rect::cell_is_in_playfield_height_aware_in_query(
+                (x, y),
+                playfield_bounds,
+                Some(terrain),
+                Some(&cells),
+            ) {
+                continue;
+            }
+            let cell = (x as u16, y as u16);
+            if !crate::sim::vision::cell_is_shrouded(fog, &cells, owner, cell) {
+                continue;
+            }
+            if let (Some(zone), Some(zones)) = (zone, zone_grid) {
+                match zones.get_zone_id_native(terrain, cell, movement_zone, false) {
+                    Some(candidate) if candidate == zone => {}
+                    _ => continue,
+                }
+            }
+            if occupancy.has_ground_and_deck_objects(cell.0, cell.1) != (false, false) {
+                continue;
+            }
+            let passable = crate::sim::cell_rect::check_passability_rect_with_raw_occupation(
+                crate::sim::cell_rect::CellRectPassabilityContext {
+                    native_cells: Some(&cells),
+                    rect: crate::sim::cell_rect::CellRect::new(x, y, 1, 1),
+                    speed_type,
+                    required_zone_id: zone,
+                    movement_zone,
+                    required_height_or_level: None,
+                    bridge_aware_zone: false,
+                    reject_any_overlay: false,
+                    resolved_terrain: Some(terrain),
+                    overlay_grid: overlays,
+                    occupancy: Some(occupancy),
+                    zone_grid,
+                },
+                Some(raw_occupation),
+            );
+            if passable {
+                return Some(cell);
+            }
+        }
+    }
+    None
+}
+
 /// Foot4CBC40's class-specific entry receiver. Native looks up each
 /// candidate before dispatching +1AC, including an Aircraft receiver.
 pub(crate) fn foot_nearby_location(

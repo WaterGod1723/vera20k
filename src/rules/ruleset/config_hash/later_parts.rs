@@ -88,6 +88,12 @@ pub(in crate::rules) const LATER_PARTS: &[DigestPart] = &[
         ],
         fold: fold_secondary_targets_and_cold_launch,
     },
+    DigestPart {
+        tag: "vera-auto-scout-v1",
+        under: 0xB557_4CB3,
+        keys: &["AutoScout"],
+        fold: fold_auto_scout,
+    },
 ];
 
 /// How many hits one radiation site may land on a building in one pass: the
@@ -165,6 +171,20 @@ fn fold_secondary_targets_and_cold_launch(rules: &RuleSet, hasher: &mut PartHash
         .collect();
     if !targets.is_empty() || !projectiles.is_empty() {
         (targets, projectiles).hash(hasher);
+    }
+}
+
+/// VERA-only `AutoScout=` types. Folds nothing when no type sets it, so stock
+/// rules keep their previous digest.
+fn fold_auto_scout(rules: &RuleSet, hasher: &mut PartHasher<'_>) {
+    let types: std::collections::BTreeSet<_> = rules
+        .object_list
+        .iter()
+        .filter(|object| object.auto_scout)
+        .map(|object| (object.category, object.id.to_ascii_uppercase()))
+        .collect();
+    if !types.is_empty() {
+        types.hash(hasher);
     }
 }
 
