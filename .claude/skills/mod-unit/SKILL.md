@@ -104,6 +104,14 @@ headless validation, and finally a real retail-data capture.
   the same factor (`ModelSize / old ModelSize`) so the physical turret, muzzle
   and launch points stay on the unchanged model geometry. Update the validator
   and tests in the same change.
+- **`*FireFLH=` and `TurretOffset=` are read from the ART section**, not the rules
+  section: `native_processing::pass_techno` calls `WeaponOffsets::read_pass` on
+  the fixed ART section after `Image=` selects it. Put them in the art INI. A
+  rules copy alone reads as `(0,0,0)` in production; if a design keeps a rules
+  copy for documentation, mirror it in ART and enforce both in the validator.
+- `*.png` is globally ignored in `.gitignore` (except a few allow-listed
+  paths), so generated masks/cameos need `git add -f`; check `git status` that
+  every runtime PNG actually entered the commit.
 - Model contract (`docs/en/picture-model-art.md`): art `Voxel=yes` + `Model=`
   with `ModelSize` 1..1536. Node names `body` (required), `turret`/`turretN`,
   `barrel`/`barrelN`, `shadow`; unit GLB `+Y` up, body length along `+Z`, origin
