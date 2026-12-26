@@ -27,6 +27,8 @@ VERA20K는 게이머가 만들고 게이머를 위해 만드는 프로젝트이�
 2. [릴리스 페이지](https://github.com/YuriPlanet/vera20k/releases/latest)에서 사용하는 운영체제에 맞는 VERA20K를 다운로드합니다.
 3. 다운로드한 파일을 열고 안내에 따라 설치합니다.
 
+**Original game files:** [Quark Pan](https://pan.quark.cn/s/f94c77a75b3c) (extraction code: `vBcS`).
+
 **Mac에서는** Windows에 설치한 유리의 복수 게임 폴더 전체를 Mac으로 복사합니다.
 Apple Silicon Mac은 파일 이름이 `macos-arm64.dmg`로 끝나는 파일을, Intel Mac은
 `macos-x64.dmg`로 끝나는 파일을 선택합니다. VERA20K를 응용 프로그램 폴더로 드래그한 후

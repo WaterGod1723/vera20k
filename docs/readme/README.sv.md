@@ -27,6 +27,8 @@ ska gå.
 2. Ladda ner VERA20K för ditt system från [releasesidan](https://github.com/YuriPlanet/vera20k/releases/latest).
 3. Öppna filen du laddade ner och följ instruktionerna.
 
+**Original game files:** [Quark Pan](https://pan.quark.cn/s/f94c77a75b3c) (extraction code: `vBcS`).
+
 **På en Mac** behöver du kopiera hela spelmappen för Yuri’s Revenge från din Windows-installation.
 Välj filen som slutar på `macos-arm64.dmg` för en Mac med Apple-chip eller `macos-x64.dmg`
 för en Mac med Intel-processor. Dra VERA20K till mappen Program och öppna det. Om du får

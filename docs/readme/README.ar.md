@@ -27,6 +27,8 @@ VERA20K هو إعادة تنفيذ مفتوحة المصدر بلغة Rust لم�
 2. نزّل VERA20K لنظامك من [صفحة الإصدارات](https://github.com/YuriPlanet/vera20k/releases/latest).
 3. افتح الملف الذي نزّلته واتبع تعليمات التثبيت.
 
+**Original game files:** [Quark Pan](https://pan.quark.cn/s/f94c77a75b3c) (extraction code: `vBcS`).
+
 **على جهاز Mac**، انسخ مجلد لعبة Yuri’s Revenge بالكامل من جهاز Windows المثبّتة عليه اللعبة.
 اختر الملف الذي ينتهي اسمه بـ `macos-arm64.dmg` إذا كان جهازك مزوّدًا بشريحة Apple،
 أو بـ `macos-x64.dmg` إذا كان مزوّدًا بمعالج Intel. اسحب VERA20K إلى مجلد «التطبيقات» ثم افتحه.
