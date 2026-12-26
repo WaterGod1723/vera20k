@@ -1262,6 +1262,13 @@ const HISTORY: &[Writer] = &[
             &["cold_launch_frames_remaining", "cold_launch_speed"],
         )],
     },
+    // Merges the replay-start branch (0x9937_4990) with the VERA cold-launch
+    // branch (0xB484_C983): the combined build writes both saved fields.
+    Writer {
+        layout: 0xB557_4CB3,
+        after: &[0x9937_4990, 0xB484_C983],
+        adds: &[],
+    },
 ];
 
 /// The layout this build writes, which every conversion targets.
