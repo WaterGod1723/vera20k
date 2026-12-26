@@ -28,7 +28,7 @@
 use std::sync::Arc;
 
 use super::helpers::compute_sprite_depth;
-use super::units::{CompositeDrawBounds, UnitScene, animation_frames_with, body_sort_depth};
+use super::units::{CompositeDrawBounds, UnitScene, animation_frames_with, body_sort_depth, body_sort_depth_with_lift};
 use crate::app::presentation::render::draw_plan_lowering::{ObjectPieceInstance, ObjectTexture};
 use crate::app::renderer_state::RendererState;
 use crate::assets::model_file::{AnimationPath, Model, ModelPart};
@@ -212,6 +212,8 @@ pub(super) struct ModelUnitDraw<'a> {
     pub center: [f32; 2],
     pub depth: super::foot_depth::UnitDepth,
     pub lift_correction: f32,
+    /// A slung cargo sorts at its carrier's height lift.
+    pub sort_height_lift: Option<f32>,
     pub dock_depth_y_offset: f32,
     pub z: u8,
     pub tint: [f32; 3],
@@ -325,13 +327,14 @@ pub(super) fn emit_model_unit(
     let [center_x, center_y] = draw.center;
     let top = center_y + y as f32;
     let bottom = top + height as f32;
-    let depth = body_sort_depth(
+    let depth = body_sort_depth_with_lift(
         scene.presentation,
         draw.entity,
         bottom + draw.dock_depth_y_offset,
         draw.z,
         draw.lift_correction,
         scene.frame.high_terrain_lift(),
+        draw.sort_height_lift,
     );
     if let Some(shadow) = shadow {
         emit_model_shadow(scene, models, declared, draw.entity, shadow, depth, pieces);

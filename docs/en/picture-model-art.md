@@ -101,6 +101,44 @@ The voxel art that is not a unit body takes `Model=` from these sections:
 Each still needs a `body` node: its length is the model's scale
 (`ModelSize=`).
 
+### Slung cargo: `SlingCargo=yes`
+
+VERA-only, experimental, presentation only. A `Unit` transport whose art
+section declares `SlingCargo=yes` draws its vehicle-category (`Unit`)
+passengers visibly slung externally beneath the hull; infantry passengers
+stay internal and invisible as before. The keys are read with the ordinary
+art readers (not Phobos) and are listed in `art_data::VERA_ART_KEYS`, so the
+simulation, multiplayer digest and native ART CRC are unchanged. Invalid
+values are reported through `rules::art_problems` and fall back to the
+default/off state.
+
+| Key | Value | Default |
+|---|---|---|
+| `SlingCargo=` | `yes` or `no`; `yes` enables external slung cargo drawing | `no` |
+| `SlingCargoOffset=F,L,H` | first slot in the carrier's local forward, lateral and height leptons; negative `H` is below the hull | `0,0,0` |
+| `SlingCargoSpacing=F,L` | non-negative forward and lateral step between slots | `0,0` |
+| `SlingCargoColumns=1..3` | slots per row; 2 is symmetric about the hull centreline | `1` |
+| `SlingCargoMax=0..8` | drawing cap; 0 draws no slung cargo | `5` |
+| `SlingCargoRopes=` | `yes` draws suspension cables from the hull to each slung vehicle | `no` |
+
+At frame capture the transport records the stable IDs of its `Unit`-category
+passengers, sorted ascending and truncated to `SlingCargoMax`, so slots stay
+put across LIFO unloading and ordinary objects allocate nothing. Slots are
+row-major (`row = index / columns`, `col = index % columns`); each row is
+centred on the lateral axis, so a lone vehicle on the last row sits at
+`SlingCargoOffset`'s lateral value. Each cargo is drawn through the existing
+unit model/voxel/SHP path at the carrier's interpolated body point plus the
+FLH-rotated slot offset, using the carrier's hull facing, light, draw band
+and depth. Cargo pieces are appended before the carrier's hull pieces, keep
+their owner colours, and draw no lifted shadow of their own. Missing, dead or
+unloaded records are skipped. When the carrier's flight height is below
+`max(0, -H) + 96` leptons (the downward offset plus a vehicle-height
+clearance margin), the slung cargo is hidden rather than drawn underground;
+a landed or low transport therefore shows no slung vehicles. With
+`SlingCargoRopes=yes`, two cables per vehicle run from the hull attachment
+height (36 leptons) to the cargo top (`H + 96` leptons), spread 28 leptons
+laterally. The Carryall cargo path is unchanged.
+
 `Picture=` also takes effect, from the same art section the SHP is read
 through, for:
 
@@ -428,7 +466,9 @@ saves and replays.
 
 The art keys themselves only choose what is drawn (`art_data::VERA_ART_KEYS`:
 `Picture=`, `PictureSize=`, `CameoPicture=`, `AltCameoPicture=`, `Model=`,
-`ModelSize=`, `ModelVoxels=`; what `ModelVoxels=` decides, the tilt half
+`ModelSize=`, `ModelVoxels=`, `SlingCargo=`, `SlingCargoOffset=`,
+`SlingCargoSpacing=`, `SlingCargoColumns=`, `SlingCargoMax=`,
+`SlingCargoRopes=`; what `ModelVoxels=` decides, the tilt half
 sizes, is a fact the start certifies). The art INI's multiplayer digest,
 the room door's ARTMD CRC (`art_data::art_native_crc`), Quick Match's and a
 refused start's changed game files (`retail_sources::vera_drawing_keys`) and
@@ -963,6 +1003,13 @@ current: say what was done, what was not, and what comes next.
   cameras in the HD list); not yet seen in a match, so the strips' HD copy
   (its ownership test against the A-lit world pixels) is unseen.
 - Map observation profiles support `presentation.wheel_zoom`.
+- Slung cargo (`SlingCargo=yes`, branch `feature/type055`): `SlingCargoArt`
+  parsing and `art_problems` fallbacks in `rules::art_data`; frame capture in
+  `app::presentation::frame`; external slung drawing, facing/light/depth
+  override, low-altitude hiding and suspension ropes in
+  `app::presentation::instances::units` and the SHP carried path in
+  `instances::shp`. HLIFT (`data/Mods/HLIFT`) uses two columns, five vehicles,
+  `SlingCargoOffset=-230,0,-200`, `SlingCargoSpacing=230,170` and ropes.
 
 ### Validation
 

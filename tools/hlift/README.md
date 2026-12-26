@@ -25,7 +25,13 @@ and requires Ares for the all-house `Prerequisite.Lists`.
   heavy vehicles up to Size 6: five Size=3 tanks use 15 points or two Size=6
   MCVs use 12, while Size 7 is refused. It crosses land and water, lands
   anywhere (`Landable=yes`) and uses the stock `EnterTransport` /
-  `ExitTransport` sounds.
+  `ExitTransport` sounds. Vehicle passengers are drawn visibly slung beneath
+  the hull on suspension cables while airborne; infantry stay internal. The
+  sling layout uses VERA's `SlingCargo=yes`, `SlingCargoOffset=-230,0,-200`,
+  `SlingCargoSpacing=230,170`, `SlingCargoColumns=2`, `SlingCargoMax=5` and
+  `SlingCargoRopes=yes`: two columns of up to three rows, clearly below the
+  belly and inside the rotor span, hidden when low or landed so cargo never
+  draws underground.
 - Single defensive door gun `HLiftGun` (elite `HLiftGunE`): 30 damage (`35`
   elite), ROF 30, range 6 cells, speed 100, `HLiftGunProj` (`AA=no`, `AG=yes`,
   `Inviso=yes`, `Image=none`, `Shadow=no`, invisible shell) with stock `SA`
@@ -86,8 +92,11 @@ the single embedded `body` rotor clip (LINEAR rotation channels for both
 rotors, 8 keys, unit quaternions, identity start, keys change, +Y axis),
 bounds and scaling (`ModelSize=760` for the 20.89 m rotor-tip length,
 `Turret=no`, no `TurretOffset`, `PrimaryFireFLH` matching the art and rules
-copies and sitting on the door gun muzzle, no secondary), door gun/projectile
-sections, mask and cameo headers/pixels, and the cameo `LFT` label.
+copies and sitting on the door gun muzzle, no secondary), the slung-cargo
+art keys and layout (two columns, five vehicles, below-belly offset, positive
+spacing, rotor-span and `JumpjetHeight` clearance checks, ropes enabled), door
+gun/projectile sections, mask and cameo headers/pixels, and the cameo `LFT`
+label.
 
 To prove deterministic regeneration:
 
@@ -137,4 +146,11 @@ visible in English (`strings.ini`) and Simplified Chinese
   budget and `SizeLimit=6` for per-passenger admission: sixteen Size=1
   infantry, five Size=3 tanks (15 points) or two Size=6 heavy units (12
   points) fit, while Size=7 is refused.
+- `SlingCargo=yes` is a VERA-only art key (see `docs/en/picture-model-art.md`):
+  vehicle passengers are captured in ascending stable-ID order and drawn in
+  row-major slots under the hull, using the carrier's facing, light, band and
+  depth, with no lifted shadow and two suspension ropes per vehicle. The
+  cargo is hidden when the carrier's flight height is below
+  `max(0, -SlingCargoOffset.H) + 96` leptons (296 for HLIFT's `-200`), so a
+  landed or low helicopter never draws vehicles underground.
 - The mod is not bundled into desktop installers; the ZIP is optional.

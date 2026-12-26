@@ -194,6 +194,157 @@ fn parse_model_decl(section_name: &str, section: &IniSection) -> Option<ModelDec
     Some(ModelDecl { file, size, voxels })
 }
 
+/// VERA-only, experimental (`docs/en/picture-model-art.md`): a transport's
+/// externally slung cargo drawing. Absent or `SlingCargo=no` keeps the stock
+/// appearance; `SlingCargo=yes` draws vehicle passengers below the hull.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SlingCargoArt {
+    pub enabled: bool,
+    /// `SlingCargoOffset=F,L,H`: first slot in the carrier's local forward,
+    /// lateral and height leptons (negative H is below the hull).
+    pub offset: [i32; 3],
+    /// `SlingCargoSpacing=F,L`: forward and lateral step between slots.
+    pub spacing: [i32; 2],
+    /// `SlingCargoColumns=1..3`.
+    pub columns: u8,
+    /// `SlingCargoMax=0..8`: drawing cap (0 draws none).
+    pub max: u8,
+    /// `SlingCargoRopes=yes`: draw suspension cables to the hull.
+    pub ropes: bool,
+}
+
+impl Default for SlingCargoArt {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            offset: [0; 3],
+            spacing: [0; 2],
+            columns: 1,
+            max: 5,
+            ropes: false,
+        }
+    }
+}
+
+pub const SLING_CARGO_COLUMNS_MAX: u8 = 3;
+pub const SLING_CARGO_MAX: u8 = 8;
+
+/// `section`'s [`SlingCargoArt`]. Invalid values are reported through
+/// [`crate::rules::art_problems`] and fall back to the default/off state.
+fn parse_sling_cargo_art(section_name: &str, section: &IniSection) -> SlingCargoArt {
+    let mut art = SlingCargoArt::default();
+    if section.is_present("SlingCargo") {
+        art.enabled = match section.read_bool_value("SlingCargo") {
+            Some(value) => value,
+            None => {
+                log::warn!(
+                    "[{section_name}] SlingCargo= needs yes or no; sling cargo stays off"
+                );
+                crate::rules::art_problems::report(
+                    section_name,
+                    "SlingCargo=",
+                    "needs yes or no",
+                    "sling cargo stays off",
+                );
+                false
+            }
+        };
+    }
+    if section.is_present("SlingCargoOffset") {
+        match section.read_coord3_value("SlingCargoOffset") {
+            Some(offset) => art.offset = offset,
+            None => {
+                log::warn!(
+                    "[{section_name}] SlingCargoOffset= needs three leptons F,L,H; (0,0,0) is used"
+                );
+                crate::rules::art_problems::report(
+                    section_name,
+                    "SlingCargoOffset=",
+                    "needs three leptons F,L,H",
+                    "(0,0,0) is used",
+                );
+            }
+        }
+    }
+    if section.is_present("SlingCargoSpacing") {
+        match section
+            .read_int_fields_complete::<2>("SlingCargoSpacing", 0x40)
+            .filter(|spacing| spacing.iter().all(|&step| step >= 0))
+        {
+            Some(spacing) => art.spacing = spacing,
+            None => {
+                log::warn!(
+                    "[{section_name}] SlingCargoSpacing= needs two non-negative leptons F,L; (0,0) is used"
+                );
+                crate::rules::art_problems::report(
+                    section_name,
+                    "SlingCargoSpacing=",
+                    "needs two non-negative leptons F,L",
+                    "(0,0) is used",
+                );
+            }
+        }
+    }
+    if section.is_present("SlingCargoColumns") {
+        let columns = section
+            .read_int_fields_complete::<1>("SlingCargoColumns", 0x40)
+            .and_then(|[columns]| u8::try_from(columns).ok())
+            .filter(|columns| (1..=SLING_CARGO_COLUMNS_MAX).contains(columns));
+        match columns {
+            Some(columns) => art.columns = columns,
+            None => {
+                log::warn!(
+                    "[{section_name}] SlingCargoColumns= needs 1 to {SLING_CARGO_COLUMNS_MAX}; 1 is used"
+                );
+                crate::rules::art_problems::report(
+                    section_name,
+                    "SlingCargoColumns=",
+                    &format!("needs 1 to {SLING_CARGO_COLUMNS_MAX}"),
+                    "1 is used",
+                );
+            }
+        }
+    }
+    if section.is_present("SlingCargoMax") {
+        let max = section
+            .read_int_fields_complete::<1>("SlingCargoMax", 0x40)
+            .and_then(|[max]| u8::try_from(max).ok())
+            .filter(|max| *max <= SLING_CARGO_MAX);
+        match max {
+            Some(max) => art.max = max,
+            None => {
+                log::warn!(
+                    "[{section_name}] SlingCargoMax= needs 0 to {SLING_CARGO_MAX}; {} is used",
+                    SlingCargoArt::default().max
+                );
+                crate::rules::art_problems::report(
+                    section_name,
+                    "SlingCargoMax=",
+                    &format!("needs 0 to {SLING_CARGO_MAX}"),
+                    &format!("{} is used", SlingCargoArt::default().max),
+                );
+            }
+        }
+    }
+    if section.is_present("SlingCargoRopes") {
+        match section.read_bool_value("SlingCargoRopes") {
+            Some(value) => art.ropes = value,
+            None => {
+                log::warn!(
+                    "[{section_name}] SlingCargoRopes= needs yes or no; ropes stay off"
+                );
+                crate::rules::art_problems::report(
+                    section_name,
+                    "SlingCargoRopes=",
+                    "needs yes or no",
+                    "ropes stay off",
+                );
+            }
+        }
+    }
+    art
+}
+
 /// VERA-only, experimental (docs/en/picture-model-art.md): the art keys that
 /// only choose what is drawn. What the simulation takes from the art they
 /// name (frame counts, admission, `ModelVoxels=`'s tilt half sizes) enters
@@ -210,6 +361,12 @@ pub const VERA_ART_KEYS: &[&str] = &[
     "Model",
     "ModelSize",
     "ModelVoxels",
+    "SlingCargo",
+    "SlingCargoOffset",
+    "SlingCargoSpacing",
+    "SlingCargoColumns",
+    "SlingCargoMax",
+    "SlingCargoRopes",
 ];
 
 /// Whether `section` holds VERA's drawing keys ([`VERA_ART_KEYS`]) and
@@ -263,6 +420,8 @@ pub struct ArtEntry {
     pub picture_size: Option<[i32; 2]>,
     /// VERA-only, experimental: `Model=` and `ModelSize=`.
     pub model: Option<ModelDecl>,
+    /// VERA-only, experimental: `SlingCargo=` and its layout keys.
+    pub sling_cargo: SlingCargoArt,
     /// Sidebar cameo/image override from `Cameo=`.
     pub cameo: Option<String>,
     /// Alternate sidebar cameo/image override from `AltCameo=`.
@@ -2648,6 +2807,7 @@ impl ArtRegistry {
             let picture_size = read_picture_size(section_name, section);
             let picture = parse_picture_decl(section, picture_size);
             let model = parse_model_decl(section_name, section);
+            let sling_cargo = parse_sling_cargo_art(section_name, section);
             let cameo: Option<String> = section.read_name("Cameo", 0x100).map(str::to_owned);
             let alt_cameo: Option<String> = section.read_name("AltCameo", 0x100).map(str::to_owned);
             let cameo_pcx = section.read_ares_pcx_filename("CameoPCX");
@@ -2837,6 +2997,7 @@ impl ArtRegistry {
                     picture,
                     picture_size,
                     model,
+                    sling_cargo,
                     cameo,
                     alt_cameo,
                     cameo_pcx,
@@ -3877,6 +4038,19 @@ impl ArtRegistry {
             .into_iter()
             .find_map(|id| self.declared_entry(id))?;
         Some((section.as_str(), entry.model.as_ref()?))
+    }
+
+    /// VERA-only sling cargo art for object `type_id` with rules image
+    /// `rules_image`: the section that image resolves to, else the type's own,
+    /// including sections that declare only VERA's drawing keys. Absent keys
+    /// read as the stock-preserving [`SlingCargoArt::default`] (off).
+    pub fn resolve_sling_cargo(&self, type_id: &str, rules_image: &str) -> SlingCargoArt {
+        let image = rules_image.trim();
+        let base = if image.is_empty() { type_id } else { image };
+        [base, type_id]
+            .into_iter()
+            .find_map(|id| self.declared_entry(id))
+            .map_or(SlingCargoArt::default(), |(_, entry)| entry.sling_cargo)
     }
 
     /// The files `decl`, declared in art section `section`, may load in
@@ -5825,5 +5999,93 @@ mod deezire_compat_art_tests {
             crate::rules::object_type::HIDDEN_OCCUPY_SLOT_COUNT,
             "AddOccupy9+ stays beyond the native 8-slot width"
         );
+    }
+
+    /// `art_problems` is process-wide, so these two tests take turns.
+    static SLING_ART_PROBLEMS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn sling_cargo_art_defaults_off_and_reads_valid_keys() {
+        let _problems = SLING_ART_PROBLEMS_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        for key in [
+            "SlingCargo",
+            "SlingCargoOffset",
+            "SlingCargoSpacing",
+            "SlingCargoColumns",
+            "SlingCargoMax",
+            "SlingCargoRopes",
+        ] {
+            assert!(VERA_ART_KEYS.contains(&key), "{key} is a VERA drawing key");
+        }
+        crate::rules::art_problems::begin();
+        let plain = ArtRegistry::from_ini(&IniFile::from_str("[TEST]\nImage=TEST\n"));
+        let entry = plain.get("TEST").expect("TEST art");
+        assert_eq!(entry.sling_cargo, SlingCargoArt::default());
+        assert!(!entry.sling_cargo.enabled);
+        assert_eq!(entry.sling_cargo.offset, [0; 3]);
+        assert_eq!(entry.sling_cargo.spacing, [0; 2]);
+        assert_eq!(entry.sling_cargo.columns, 1);
+        assert_eq!(entry.sling_cargo.max, 5);
+        assert!(!entry.sling_cargo.ropes);
+        assert!(crate::rules::art_problems::take().is_empty());
+
+        let tuned = ArtRegistry::from_ini(&IniFile::from_str(
+            "[TEST]\nVoxel=yes\nSlingCargo=yes\nSlingCargoOffset=-230,0,-200\n\
+             SlingCargoSpacing=230,170\nSlingCargoColumns=2\n\
+             SlingCargoMax=5\nSlingCargoRopes=yes\n",
+        ));
+        let entry = tuned.get("TEST").expect("TEST art");
+        assert_eq!(
+            entry.sling_cargo,
+            SlingCargoArt {
+                enabled: true,
+                offset: [-230, 0, -200],
+                spacing: [230, 170],
+                columns: 2,
+                max: 5,
+                ropes: true,
+            }
+        );
+        assert!(crate::rules::art_problems::take().is_empty());
+
+        // A section declaring only VERA drawing keys still resolves for the
+        // render path without becoming a native art section.
+        let vera_only = ArtRegistry::from_ini(&IniFile::from_str(
+            "[TEST]\nSlingCargo=yes\nSlingCargoMax=2\n",
+        ));
+        assert!(vera_only.get("TEST").is_none());
+        let sling = vera_only.resolve_sling_cargo("TEST", "");
+        assert!(sling.enabled);
+        assert_eq!(sling.max, 2);
+        assert!(crate::rules::art_problems::take().is_empty());
+    }
+
+    #[test]
+    fn sling_cargo_art_reports_invalid_values_and_falls_back() {
+        let _problems = SLING_ART_PROBLEMS_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        crate::rules::art_problems::begin();
+        let art = ArtRegistry::from_ini(&IniFile::from_str(
+            "[TEST]\nVoxel=yes\nSlingCargo=maybe\nSlingCargoOffset=1,2\n\
+             SlingCargoSpacing=-1,2\nSlingCargoColumns=9\n\
+             SlingCargoMax=99\nSlingCargoRopes=maybe\n",
+        ));
+        let entry = art.get("TEST").expect("TEST art");
+        assert_eq!(entry.sling_cargo, SlingCargoArt::default());
+        let lines = crate::rules::art_problems::take();
+        assert_eq!(lines.len(), 6, "{lines:?}");
+        for (key, line) in [
+            ("SlingCargo=", &lines[0]),
+            ("SlingCargoOffset=", &lines[1]),
+            ("SlingCargoSpacing=", &lines[2]),
+            ("SlingCargoColumns=", &lines[3]),
+            ("SlingCargoMax=", &lines[4]),
+            ("SlingCargoRopes=", &lines[5]),
+        ] {
+            assert!(line.contains("[TEST]") && line.contains(key), "{line}");
+        }
     }
 }

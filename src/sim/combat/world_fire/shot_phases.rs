@@ -177,6 +177,7 @@ pub(super) fn shot_head(
         rules,
         &super::super::fire_coord::FireSource {
             tar_com: tarcom,
+            hull_space: super::super::fire_coord::weapon_uses_hull_space(rules, weapon),
             ..super::super::fire_coord::FireSource::from(snap)
         },
         obj,

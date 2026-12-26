@@ -283,8 +283,8 @@ fn type055_mod_smoke_rules() {
             unit.weapon_flh(1, false).lateral,
             unit.weapon_flh(1, false).height
         ),
-        (-19, 0, 53),
-        "SecondaryFireFLH is read from the ART section"
+        (98, 17, 54),
+        "SecondaryFireFLH is the hull-fixed forward VLS cell in ART"
     );
     for country in [
         "British",
@@ -318,6 +318,7 @@ fn type055_mod_smoke_rules() {
     );
     assert_eq!(gun.projectile.as_deref(), Some("T055Shell"));
     assert_eq!(gun.warhead.as_deref(), Some("T055HE"));
+    assert_eq!(gun.anim, ["GUNFIRE"], "main gun carries the stock muzzle flash");
     let gun_elite = weapon("T055GunE");
     assert_eq!(
         (gun_elite.damage, gun_elite.rof, gun_elite.range_leptons),
@@ -325,6 +326,11 @@ fn type055_mod_smoke_rules() {
     );
     assert_eq!(gun_elite.projectile.as_deref(), Some("T055Shell"));
     assert_eq!(gun_elite.warhead.as_deref(), Some("T055HE"));
+    assert_eq!(
+        gun_elite.anim,
+        ["GUNFIRE"],
+        "elite main gun carries the stock muzzle flash"
+    );
     let vls = weapon("T055VLS");
     assert_eq!(
         (vls.damage, vls.burst, vls.rof, vls.range_leptons),
@@ -332,7 +338,7 @@ fn type055_mod_smoke_rules() {
     );
     assert_eq!(vls.projectile.as_deref(), Some("T055VLSMissile"));
     assert_eq!(vls.warhead.as_deref(), Some("T055VLSWH"));
-    assert_eq!(vls.anim, ["GUNFIRE"], "VLS carries the stock muzzle flash");
+    assert_eq!(vls.anim, ["T055VLSFlash"], "VLS carries the custom deck launch flash");
     let vls_elite = weapon("T055VLSE");
     assert_eq!(
         (
@@ -343,7 +349,11 @@ fn type055_mod_smoke_rules() {
         ),
         (250, 2, 120, 11 * 256)
     );
-    assert_eq!(vls_elite.anim, ["GUNFIRE"], "elite VLS carries the muzzle flash");
+    assert_eq!(
+        vls_elite.anim,
+        ["T055VLSFlash"],
+        "elite VLS carries the custom deck launch flash"
+    );
 
     let shell = rules
         .weapon_projectile(gun)
@@ -351,9 +361,51 @@ fn type055_mod_smoke_rules() {
     assert_eq!(shell.id, "T055Shell");
     assert!(!shell.aa);
     assert!(shell.ag);
-    assert!(!shell.arcing);
+    assert!(shell.arcing, "T055Shell uses stock cannon arcing ballistics");
     assert!(!shell.inviso);
     assert!(!shell.shadow);
+    assert!(shell.subject_to_cliffs);
+    assert!(shell.subject_to_elevation);
+    assert!(shell.subject_to_walls);
+
+    // Regression: with Arcing=yes the FireAt launch solver pitches the shell
+    // upward to the target instead of firing flat (0x3fff) and dropping short.
+    let shell_launch = |arcing: bool| {
+        crate::sim::projectile::launch::fireat_launch(
+            crate::sim::projectile::launch::FireAtLaunch {
+                delta: ProjectileCoord::new(5 * 256, 0, 0),
+                speed: 100,
+                vertical: false,
+                homing: false,
+                heading: None,
+                radial_segments: 0,
+                radial_index: 0,
+                body_heading: 0,
+                arcing,
+                gravity: crate::sim::projectile::projectile_gravity(
+                    rules.general.gravity,
+                    None,
+                    false,
+                ),
+                high_root: false,
+                voxel_downward: None,
+                building_pitch_height: None,
+            },
+        )
+        .expect("shell launch resolves")
+    };
+    let aimed = shell_launch(true);
+    assert!(
+        f64::from_bits(aimed.velocity.z.bits()) > 0.0,
+        "arcing shell must be launched with upward elevation, got z={}",
+        f64::from_bits(aimed.velocity.z.bits())
+    );
+    let flat = shell_launch(false);
+    assert!(
+        f64::from_bits(flat.velocity.z.bits()).abs() < 1e-6,
+        "non-arcing shell fires flat with zero vertical velocity"
+    );
+    assert!(f64::from_bits(aimed.velocity.z.bits()) > f64::from_bits(flat.velocity.z.bits()) + 1.0);
 
     let missile = rules
         .weapon_projectile(vls)
@@ -365,14 +417,14 @@ fn type055_mod_smoke_rules() {
     assert!(!missile.proximity);
     assert_eq!(missile.rot, 20, "ROT=20 gives a slow V3-like turn");
     assert!(missile.cold_launch);
-    assert_eq!(missile.cold_launch_speed, 32);
+    assert_eq!(missile.cold_launch_speed, 14, "ColdLaunchSpeed=14");
     assert_eq!(missile.cold_launch_frames, 30, "ColdLaunchFrames=30");
     assert_eq!(missile.course_lock_duration, 15, "CourseLockDuration=15");
     assert_eq!(missile.acceleration, 2, "Acceleration=2");
     assert!(missile.ranged);
     assert!(!missile.shadow);
-    assert_eq!(missile.trailer.as_deref(), Some("DURASMOKE"));
-    assert_eq!(missile.spawn_delay, 2, "SpawnDelay=2");
+    assert_eq!(missile.trailer.as_deref(), Some("T055VLSSmoke"));
+    assert_eq!(missile.spawn_delay, 1, "SpawnDelay=1 emits the launch puff");
     assert!(!missile.subject_to_cliffs);
     assert!(!missile.subject_to_elevation);
     assert!(!missile.subject_to_walls);
@@ -733,16 +785,16 @@ fn type055_mod_smoke_vls_spawn_cold_launch_ejection_and_homing() {
         .expect("T055 fires a VLS missile at a surface ship");
     assert_eq!(
         spawn.velocity.integer_projection(),
-        ProjectileCoord::new(0, 0, 32),
-        "a cold-launched T055VLSMissile spawns moving straight up"
+        ProjectileCoord::new(0, 0, 14),
+        "a cold-launched T055VLSMissile spawns moving straight up slowly"
     );
-    assert_eq!(spawn.speed_leptons_per_frame, 32);
+    assert_eq!(spawn.speed_leptons_per_frame, 14);
     let guidance = spawn.guidance.expect("ROT > 0 carries guidance");
     assert_eq!(guidance.rot, 20);
     assert_eq!(guidance.course_lock_duration, 15);
     assert_eq!(guidance.acceleration, 2);
     assert_eq!(guidance.cold_launch_frames_remaining, 30);
-    assert_eq!(guidance.cold_launch_speed, 32);
+    assert_eq!(guidance.cold_launch_speed, 14);
     assert_eq!(spawn.guidance.expect("guidance copy").cold_launch_frames_remaining, 30);
 
     let mut store = crate::sim::projectile::ProjectileStore::new();
@@ -761,7 +813,7 @@ fn type055_mod_smoke_vls_spawn_cold_launch_ejection_and_homing() {
         let projectile = store.get(id).unwrap();
         assert_eq!(projectile.position().x, start.x);
         assert_eq!(projectile.position().y, start.y);
-        assert_eq!(projectile.position().z, start.z + frame as i32 * 32);
+        assert_eq!(projectile.position().z, start.z + frame as i32 * 14);
         assert_eq!(
             projectile.guidance().unwrap().cold_launch_frames_remaining,
             30 - frame as i32
@@ -779,6 +831,74 @@ fn type055_mod_smoke_vls_spawn_cold_launch_ejection_and_homing() {
     assert!(
         gained_horizontal,
         "after ejection the VLS missile homes toward its target"
+    );
+}
+
+#[test]
+fn type055_mod_smoke_vls_launches_from_hull_cell_not_turret() {
+    let rules = fixture_rules(true);
+    let mut interner = test_interner();
+    let american_id = interner.intern("Americans");
+    let soviet_id = interner.intern("Soviet");
+    let t055_type = interner.intern("T055");
+    let dest_type = interner.intern("DEST");
+    let mut entities = EntityStore::new();
+    let attacker_id = insert_live(
+        &mut entities,
+        marked_entity(1, "T055", 10, 10, 600, american_id, t055_type),
+    );
+    let target_id = insert_live(
+        &mut entities,
+        marked_entity(2, "DEST", 12, 10, 600, soviet_id, dest_type),
+    );
+    install_entity_attack_target_for_test(&mut entities, attacker_id, target_id);
+    align_attackers_to_targets(&mut entities);
+    // Keep the hull pointed one way and the 130 mm turret another, so a
+    // turret-space VLS origin would land far from the forward deck block.
+    let hull = crate::sim::movement::FacingClass::new(0x0000, 0);
+    let barrel = crate::sim::movement::FacingClass::new(0x4000, 0);
+    *entities.body_facing_mut_for_test(attacker_id).unwrap() = hull;
+    entities
+        .get_mut(attacker_id)
+        .unwrap()
+        .barrel_facing = Some(barrel);
+    let world = Simulation::new();
+    let obj = rules.object("T055").unwrap();
+    let source = crate::sim::combat::fire_coord::FireSource::of_entity(
+        entities.get(attacker_id).unwrap(),
+        hull,
+        Some(TargetKind::Entity(target_id)),
+    );
+    let shot = |hull_space: bool| {
+        let mut source = source.clone();
+        source.hull_space = hull_space;
+        crate::sim::combat::fire_coord::fire_coordinate(
+            &entities,
+            &interner,
+            &world.terrain_objects,
+            world.map.resolved_terrain.as_ref(),
+            0,
+            &rules,
+            &source,
+            obj,
+            1,
+            0,
+            crate::rules::flh::Flh::default(),
+        )
+        .coord
+    };
+    let turret_origin = shot(false);
+    let hull_origin = shot(true);
+    assert_ne!(turret_origin, hull_origin, "fixture must separate hull from turret space");
+
+    let result = tick(&mut entities, &rules, &mut interner, 0, &mut SimRng::new(7));
+    let spawn = result
+        .projectile_spawns
+        .first()
+        .expect("T055 fires a VLS missile at a surface ship");
+    assert_eq!(
+        spawn.origin, hull_origin,
+        "the live T055 VLS shot starts at the hull-fixed cell, not the turret"
     );
 }
 
@@ -802,7 +922,51 @@ fn type055_mod_smoke_art() {
     assert!(missile.voxel, "VLS missile Voxel=yes");
     let missile_model = missile.model.as_ref().expect("missile Model= and ModelSize= parse");
     assert_eq!(missile_model.file, "T055VLSMissile.glb");
-    assert_eq!(missile_model.size, 240, "missile ModelSize=240");
+    assert_eq!(missile_model.size, 144, "missile ModelSize=144");
+
+    let flash = art
+        .get("T055VLSFlash")
+        .expect("[T055VLSFlash] art section parses");
+    let flash_picture = flash.picture.as_ref().expect("flash Picture= parses");
+    assert_eq!(flash_picture.file, "T055VLSFlash.png");
+    assert_eq!(flash_picture.size, Some([48, 48]));
+    assert_eq!(flash.picture_size, Some([48, 48]));
+    let flash_config = art
+        .anim_runtime_config("T055VLSFlash")
+        .expect("flash animation keys parse");
+    assert_eq!(
+        (
+            flash_config.start,
+            flash_config.loop_start,
+            flash_config.end,
+            flash_config.loop_end,
+            flash_config.loop_count,
+            i32::from(flash_config.rate_logic_frames),
+        ),
+        (0, 0, 8, 8, 1, 3),
+        "8-frame flash, 3 logic ticks per frame (Rate=300)"
+    );
+    let smoke = art
+        .get("T055VLSSmoke")
+        .expect("[T055VLSSmoke] art section parses");
+    let smoke_picture = smoke.picture.as_ref().expect("smoke Picture= parses");
+    assert_eq!(smoke_picture.file, "T055VLSSmoke.png");
+    assert_eq!(smoke_picture.size, Some([28, 28]));
+    let smoke_config = art
+        .anim_runtime_config("T055VLSSmoke")
+        .expect("smoke animation keys parse");
+    assert_eq!(
+        (
+            smoke_config.start,
+            smoke_config.loop_start,
+            smoke_config.end,
+            smoke_config.loop_end,
+            smoke_config.loop_count,
+            i32::from(smoke_config.rate_logic_frames),
+        ),
+        (0, 0, 6, 6, 1, 5),
+        "6-frame trailer puff, 5 logic ticks per frame (Rate=180)"
+    );
 
     // The same fixed art parses alongside the modded rules.
     let rules = fixture_rules(true);

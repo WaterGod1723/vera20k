@@ -13,6 +13,7 @@ mod.ini strings.ini strings.zh-CN.ini
 t055-art.ini t055-data.ini t055-graphics.ini t055-rules.ini
 T055.glb T055.mask.png T055ICON.png
 T055VLSMissile.glb T055VLSMissile.mask.png
+T055VLSFlash.png T055VLSSmoke.png
 """.split())
 
 

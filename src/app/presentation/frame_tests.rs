@@ -696,3 +696,75 @@ fn translucent_fog_extends_mobile_sight_on_known_ground_in_skirmish_lan_and_onli
         assert!(!sim.fog().is_cell_visible(viewer, 30, 32));
     }
 }
+
+#[test]
+fn a_sling_cargo_transport_captures_sorted_vehicle_passengers_capped() {
+    use crate::map::entities::EntityCategory;
+    use crate::rules::art_data::ArtRegistry;
+    use crate::rules::{ini_parser::IniFile, ruleset::RuleSet};
+    use crate::sim::passenger::{PassengerCargo, PassengerRole};
+
+    let rules = RuleSet::from_ini(&IniFile::from_str(
+        "[VehicleTypes]\n0=HLIFT\n1=TANK\n[InfantryTypes]\n0=GI\n\
+         [HLIFT]\nStrength=100\nPassengers=16\nSizeLimit=6\n\
+         [TANK]\nStrength=100\nSize=3\n[GI]\nStrength=100\nSize=1\n",
+    ))
+    .expect("transport rules");
+    let mut rules = rules;
+    rules.install_art_fixture(ArtRegistry::from_ini(&IniFile::from_str(
+        "[HLIFT]\nSlingCargo=yes\nSlingCargoMax=3\n",
+    )));
+    let mut sim = Simulation::new();
+    crate::sim::arena_fixture::flat_arena(&mut sim, &rules);
+    sim.intern_rule_type_ids(&rules);
+    sim.resolve_type_handles(&rules);
+    let carrier = sim
+        .spawn_object("HLIFT", "Americans", 16, 16, 64, &rules)
+        .expect("carrier");
+    let mut tanks = Vec::new();
+    for (i, (rx, ry)) in [(15, 16), (17, 16), (16, 15), (16, 17)].into_iter().enumerate() {
+        let id = sim
+            .spawn_object("TANK", "Americans", rx, ry, 64, &rules)
+            .unwrap_or_else(|| panic!("tank {i}"));
+        tanks.push(id);
+    }
+    let infantry = sim
+        .spawn_object("GI", "Americans", 15, 15, 64, &rules)
+        .expect("infantry");
+    assert_eq!(sim.entities().get(infantry).unwrap().category(), EntityCategory::Infantry);
+    // LIFO order: newest first, with infantry mixed in. Capture sorts the
+    // vehicle IDs ascending and caps at SlingCargoMax=3.
+    let mut cargo = PassengerCargo::new(16, 6.0);
+    let mut order = vec![tanks[3], tanks[0], infantry, tanks[2], tanks[1]];
+    order.sort_unstable();
+    order.reverse();
+    cargo.set_passengers_for_test(order);
+    cargo.set_passenger_sizes_for_test(vec![3.0; 5]);
+    sim.entity_mut_for_test(carrier)
+        .unwrap()
+        .set_passenger_role_for_test(PassengerRole::transport(cargo));
+
+    let frame = PresentationFrame::of_test(&sim, &rules);
+    let record = frame.object(carrier).expect("carrier record");
+    let mut expected = tanks.clone();
+    expected.sort_unstable();
+    expected.truncate(3);
+    assert_eq!(record.details().slung_cargo.as_deref(), Some(expected.as_slice()));
+    // The cargo records keep their own owners, so the draw keeps their colours.
+    for id in &tanks {
+        assert_eq!(frame.object(*id).unwrap().owner(), sim.intern("Americans"));
+    }
+
+    // Without SlingCargo=yes the same hold captures nothing.
+    let mut plain_rules = RuleSet::from_ini(&IniFile::from_str(
+        "[VehicleTypes]\n0=HLIFT\n1=TANK\n[InfantryTypes]\n0=GI\n\
+         [HLIFT]\nStrength=100\nPassengers=16\nSizeLimit=6\n\
+         [TANK]\nStrength=100\nSize=3\n[GI]\nStrength=100\nSize=1\n",
+    ))
+    .unwrap();
+    plain_rules.install_art_fixture(ArtRegistry::from_ini(&IniFile::from_str(
+        "[HLIFT]\nVoxel=yes\n",
+    )));
+    let plain = PresentationFrame::of_test(&sim, &plain_rules);
+    assert!(plain.object(carrier).unwrap().details().slung_cargo.is_none());
+}

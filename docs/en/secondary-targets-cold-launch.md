@@ -65,6 +65,13 @@ steer, run the ranged proximity fuse, or test target reach. Map bounds, ground
 collision, and Firestorm handling still apply. On the frame after the counter
 reaches zero, normal guided flight resumes.
 
+A weapon whose projectile has `ColdLaunch=yes` and `ROT > 0` launches from its
+firing FLH in **hull space**: `TurretOffset=` and the turret facing are
+skipped, so the FLH stays at its authored cell on the hull however the turret
+turns (for example a VLS cell, while the same ship's ordinary gun keeps the
+stock turret-space FLH). Stock burst parity still alternates the lateral side
+of hull-space `SecondaryFireFLH=` on odd bursts. Other weapons are unchanged.
+
 Example:
 
 ```ini

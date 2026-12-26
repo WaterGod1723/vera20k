@@ -159,6 +159,11 @@ pub struct FireSource {
     /// TarCom (`+0x2B4`) as the shot reads it; a building's fire facings aim
     /// at it.
     pub tar_com: Option<TargetKind>,
+    /// VERA-only: resolve this shot's FLH in hull space (no `TurretOffset`
+    /// pivot and no turret-facing swing). Set for a cold-launch weapon
+    /// ([`weapon_uses_hull_space`]): a VLS battery is fixed in the hull deck,
+    /// not in the rotating gun turret.
+    pub hull_space: bool,
 }
 
 impl FireSource {
@@ -183,6 +188,7 @@ impl FireSource {
             veterancy: entity.veterancy.rank(),
             garrison_fire_index: None,
             tar_com: attack_target,
+            hull_space: false,
         }
     }
 
@@ -225,6 +231,7 @@ impl From<&AttackerSnapshot> for FireSource {
             // A building's FireAt runs inside the visit whose TarCom its shot
             // carries (`world_fire::fireat_tarcom`).
             tar_com: snap.building_shot.map(|shot| shot.target()),
+            hull_space: false,
         }
     }
 }
@@ -474,7 +481,14 @@ pub fn fire_coordinate(
         obj,
     );
     let (source_x, source_y, source_z) = (base.x, base.y, base.z);
-    let aim_facing16 = base.fire_facing;
+    // A cold-launch shot leaves a hull-fixed cell: its aim facing is the
+    // hull's, and the regular arm below skips the turret pivot and rotation.
+    let hull_space = snap.hull_space;
+    let aim_facing16 = if hull_space {
+        base.facings.body
+    } else {
+        base.fire_facing
+    };
     let art = base.art;
 
     // GetFLH6F3B28 reads virtual GetWeapon's complete record, including an
@@ -490,7 +504,7 @@ pub fn fire_coordinate(
         let on_turret = alternate_flh_on_turret(rules, obj);
         (
             obj.alternate_fire_flh((-i64::from(weapon_index) - 1) as usize, rules.phobos()),
-            flh_turret_space(rules, obj, snap.category, on_turret),
+            !hull_space && flh_turret_space(rules, obj, snap.category, on_turret),
         )
     } else {
         let record = if let Some(entity) = entities.get(snap.stable_id) {
@@ -512,7 +526,7 @@ pub fn fire_coordinate(
         // uses hull space for a turretless one; stock keeps its old transform.
         (
             record.map_or_else(Flh::default, |record| record.flh),
-            flh_turret_space(rules, obj, snap.category, true),
+            !hull_space && flh_turret_space(rules, obj, snap.category, true),
         )
     };
     // Phobos mirrors the weapon's own offset before adding the launch
@@ -1017,6 +1031,19 @@ fn flh_turret_space(
     !rules.phobos() || (on_turret && (category == EntityCategory::Structure || obj.has_turret))
 }
 
+/// VERA-only cold launch (`ColdLaunch=yes` with `ROT > 0`, the same gate as
+/// `projectile_delivery`): the weapon launches from a hull-fixed cell, so its
+/// FLH stays in hull space instead of the turret pivot and turret facing.
+/// All other weapons keep the stock turret transform.
+pub fn weapon_uses_hull_space(
+    rules: &RuleSet,
+    weapon: &crate::rules::weapon_type::WeaponType,
+) -> bool {
+    rules
+        .weapon_projectile(weapon)
+        .is_some_and(|projectile| projectile.cold_launch && projectile.rot > 0)
+}
+
 /// `AlternateFLH.OnTurret`: the type's ART override, else `[General]`, default
 /// yes. Stock's unkeyed arm has no per-type switch.
 fn alternate_flh_on_turret(rules: &RuleSet, obj: &ObjectType) -> bool {
@@ -1474,6 +1501,7 @@ mod tests {
             veterancy: 0,
             garrison_fire_index: None,
             tar_com: None,
+            hull_space: false,
         }
     }
 
@@ -2889,6 +2917,129 @@ mod tests {
         // North of it would be positive; native clamps to zero.
         assert_eq!(building_muzzle_z_adjust(-130, false), 0);
         assert_eq!(building_muzzle_z_adjust(-130, true), -200);
+    }
+
+    fn cold_launch_rules() -> RuleSet {
+        let ini = IniFile::from_str(
+            "[InfantryTypes]\n[VehicleTypes]\n0=SHIP_TURRET\n1=SHIP_HULL\n\
+             [AircraftTypes]\n[BuildingTypes]\n\
+             [SHIP_TURRET]\nStrength=300\nArmor=none\nTurret=yes\nPrimary=GUN\nSecondary=VLS\n\
+             [SHIP_HULL]\nStrength=300\nArmor=none\nTurret=no\nPrimary=GUN\nSecondary=VLS\n\
+             [GUN]\nDamage=10\nROF=20\nRange=5\nProjectile=SHELL\nWarhead=SA\n\
+             [VLS]\nDamage=10\nROF=20\nRange=5\nProjectile=COLD\nWarhead=SA\n\
+             [SHELL]\nROT=0\n\
+             [COLD]\nROT=20\nColdLaunch=yes\nColdLaunchSpeed=14\nColdLaunchFrames=30\n\
+             [SA]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
+        );
+        let art = IniFile::from_str(
+            "[SHIP_TURRET]\nTurretOffset=164\nPrimaryFireFLH=36,0,61\nSecondaryFireFLH=98,17,54\n\
+             [SHIP_HULL]\nTurretOffset=0\nPrimaryFireFLH=36,0,61\nSecondaryFireFLH=98,17,54\n",
+        );
+        let mut rules = RuleSet::from_ini_with_fixed_art_for_test(&ini, &art).unwrap();
+        rules.replace_art_registry_for_test(ArtRegistry::from_ini(&art));
+        rules
+    }
+
+    fn cold_launch_shot(
+        rules: &RuleSet,
+        type_id: &str,
+        weapon_index: i32,
+        burst_index: i32,
+        hull_facing: u16,
+        barrel_facing: u16,
+    ) -> ProjectileCoord {
+        let world = Simulation::new();
+        let mut snap = source(EntityCategory::Unit);
+        snap.exact_z_leptons = Some(0);
+        snap.hull_facing = crate::sim::movement::FacingClass::new(hull_facing, 0);
+        snap.barrel_facing = Some(crate::sim::movement::FacingClass::new(barrel_facing, 0));
+        let obj = rules.object(type_id).unwrap();
+        let weapon = match weapon_index {
+            0 => rules.weapon(obj.primary().unwrap()).unwrap(),
+            1 => rules.weapon(obj.secondary().unwrap()).unwrap(),
+            _ => unreachable!(),
+        };
+        snap.hull_space = weapon_uses_hull_space(rules, weapon);
+        fire_coordinate(
+            &world.substrate.entities,
+            &world.interner,
+            &world.terrain_objects,
+            world.map.resolved_terrain.as_ref(),
+            world.session.binary_frame(),
+            rules,
+            &snap,
+            obj,
+            weapon_index,
+            burst_index,
+            Flh::default(),
+        )
+        .coord
+    }
+
+    /// VERA-only cold launch: a `ColdLaunch=yes` `ROT > 0` weapon fires from
+    /// its authored cell in hull space, independent of the turret facing and
+    /// `TurretOffset`; the same ship's ordinary gun stays in turret space.
+    /// Stock burst parity still alternates the VLS cell's lateral side.
+    #[test]
+    fn cold_launch_weapon_fires_in_hull_space_and_gun_stays_in_turret_space() {
+        let rules = cold_launch_rules();
+        for weapon_name in ["GUN", "VLS"] {
+            let weapon = rules.weapon(weapon_name).unwrap();
+            assert_eq!(
+                weapon_uses_hull_space(&rules, weapon),
+                weapon_name == "VLS",
+                "{weapon_name}"
+            );
+        }
+        let hull_facing = 0x3FFF;
+        let barrel_a = 0xBE00;
+        let barrel_b = 0x3FFF;
+        for burst in 0..2 {
+            let cold_turret_a =
+                cold_launch_shot(&rules, "SHIP_TURRET", 1, burst, hull_facing, barrel_a);
+            let cold_turret_b =
+                cold_launch_shot(&rules, "SHIP_TURRET", 1, burst, hull_facing, barrel_b);
+            let cold_hull =
+                cold_launch_shot(&rules, "SHIP_HULL", 1, burst, hull_facing, barrel_a);
+            assert_eq!(
+                cold_turret_a, cold_hull,
+                "cold launch ignores TurretOffset ({burst})"
+            );
+            assert_eq!(
+                cold_turret_a, cold_turret_b,
+                "cold launch ignores turret facing ({burst})"
+            );
+            assert_eq!(
+                cold_turret_a.z, 54,
+                "cold launch uses SecondaryFireFLH height"
+            );
+            assert_eq!(
+                cold_turret_a.x,
+                X + 98,
+                "cold launch uses hull-relative forward"
+            );
+        }
+        let even = cold_launch_shot(&rules, "SHIP_TURRET", 1, 0, hull_facing, barrel_a);
+        let odd = cold_launch_shot(&rules, "SHIP_TURRET", 1, 1, hull_facing, barrel_a);
+        assert_eq!(even.x, odd.x);
+        assert_eq!(even.z, odd.z);
+        assert_ne!(even.y, odd.y, "burst parity alternates the VLS lateral cell");
+        assert_eq!(
+            even.y - Y,
+            -(odd.y - Y),
+            "burst parity mirrors the VLS lateral offset"
+        );
+
+        let gun_a = cold_launch_shot(&rules, "SHIP_TURRET", 0, 0, hull_facing, barrel_a);
+        let gun_b = cold_launch_shot(&rules, "SHIP_TURRET", 0, 1, hull_facing, barrel_b);
+        assert_ne!(
+            gun_a, gun_b,
+            "the normal gun still follows the turret facing and burst mirror"
+        );
+        assert_ne!(
+            gun_a.x, X + 36,
+            "the normal gun still adds TurretOffset before its muzzle FLH"
+        );
     }
 }
 

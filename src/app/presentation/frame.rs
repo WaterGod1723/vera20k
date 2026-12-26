@@ -213,6 +213,9 @@ pub(crate) struct ObjectDetails {
     /// The live weapon slot an insignia's `WeaponN` selection reads.
     current_weapon_number: i32,
     pub(crate) drawn_cargo: Option<u64>,
+    /// Vehicle-category passengers a `SlingCargo=yes` transport draws
+    /// externally, ascending stable id so slots stay put across LIFO unload.
+    pub(crate) slung_cargo: Option<Vec<u64>>,
     pub(crate) display_type_override: Option<InternedId>,
     construction_control: [i32; 3],
     shield: Option<Shield>,
@@ -262,6 +265,33 @@ impl ObjectDetails {
             && let Some(id) = sim.carryall_drawn_cargo(entity.stable_id(), at.rules)
         {
             details.drawn_cargo = Some(id);
+        }
+        if entity.category() == EntityCategory::Unit
+            && let Some(sling) = object
+                .map(|object| {
+                    at.rules.art().resolve_sling_cargo(
+                        at.sim.interner().resolve(entity.type_ref()),
+                        &object.image,
+                    )
+                })
+                .filter(|sling| sling.enabled && sling.max > 0)
+            && let Some(hold) = entity.passenger_role().cargo()
+        {
+            let mut ids: Vec<u64> = hold
+                .passengers()
+                .iter()
+                .copied()
+                .filter(|id| {
+                    sim.entities()
+                        .get(*id)
+                        .is_some_and(|passenger| passenger.category() == EntityCategory::Unit)
+                })
+                .collect();
+            if !ids.is_empty() {
+                ids.sort_unstable();
+                ids.truncate(usize::from(sling.max));
+                details.slung_cargo = Some(ids);
+            }
         }
         if let Some(image) = entity.seldom.display_type_override.image() {
             details.display_type_override = Some(image);

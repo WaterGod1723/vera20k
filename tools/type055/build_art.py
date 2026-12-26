@@ -44,7 +44,7 @@ TURRET_BASE_Z = 11.90
 TRUNNION_Z = 13.35
 BARREL_TIP_Y = -8.0
 PRIMARY_FLH = (36, 0, 61)
-SECONDARY_FLH = (-19, 0, 53)
+SECONDARY_FLH = (98, 17, 54)
 
 # ---------------------------------------------------------------------------
 # Tiny 5x7 bitmap font (digits and the letters the art needs)

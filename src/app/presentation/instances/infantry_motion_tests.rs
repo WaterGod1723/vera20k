@@ -38,6 +38,7 @@ fn draw_parts_lit(
         record,
         record.pose.body,
         None,
+        None,
     )?
     .0;
     let entry = ShpSpriteEntry {

@@ -688,12 +688,13 @@ TOOLTIP_EN = (
     "Heavy tandem-rotor transport helicopter whose spinning rotors carry up to 16 infantry, or "
     "vehicles and heavy equipment up to Size 6 within its 16-point cargo hold, across land and "
     "water. It is slow and lightly armoured, with only a defensive door gun against infantry; "
-    "escort it against anti-aircraft fire and fighters."
+    "escort it against anti-aircraft fire and fighters. Vehicles it carries are slung "
+    "visibly beneath the hull on suspension cables while airborne."
 )
 TOOLTIP_ZH = (
     "重型纵列双旋翼运输直升机，旋转的旋翼可搭载最多16名步兵，或在16点载重上限内搭载体积不超过6的"
     "车辆与重型装备，跨越陆地与水面。它飞行缓慢、装甲薄弱，仅有一门自卫舱门机炮，需要战斗机掩护以防"
-    "防空火力和拦截机。"
+    "防空火力和拦截机。运载车辆时，车辆会通过吊索悬挂在机身下方，低空或着陆时自动收起。"
 )
 EXPECTED_STRINGS = {
     "strings.ini": {
@@ -713,6 +714,12 @@ EXPECTED_GRAPHICS = {
     "ModelSize": "760",
     "PrimaryFireFLH": "181,68,75",
     "CameoPicture": "HLIFTICON.png",
+    "SlingCargo": "yes",
+    "SlingCargoOffset": "-230,0,-200",
+    "SlingCargoSpacing": "230,170",
+    "SlingCargoColumns": "2",
+    "SlingCargoMax": "5",
+    "SlingCargoRopes": "yes",
 }
 OWNER_COUNTRIES = ["British", "French", "Germans", "Americans", "Alliance", "Russians",
                    "Confederation", "Africans", "Arabs", "YuriCountry"]
@@ -737,8 +744,9 @@ def validate_ini(mod_dir):
     about = mod["mod"]["keys"].get("about", "")
     require("heavy lift helicopter" in about.lower() and "16 infantry" in about.lower()
             and "size 6" in about.lower() and "spinning rotors" in about.lower()
+            and "slung" in about.lower() and "suspension cables" in about.lower()
             and "battle lab" in about.lower(),
-            "mod.ini [Mod] About missing the heavy transport/rotor description")
+            "mod.ini [Mod] About missing the heavy transport/rotor/slung description")
     require("Ares" not in about, "mod.ini [Mod] About should not require Ares gameplay")
     require_key(mod["files"], "Rules", "rules.ini", "mod.ini [Files]")
     require_key(mod["files"], "Art", "art.ini", "mod.ini [Files]")
@@ -886,6 +894,49 @@ def validate_scaling(art, unit, bounds):
                 "%s PrimaryFireFLH lateral %.2f m out of rotor span" % (label, lat_m))
         require(0.0 <= height_m <= BODY_HEIGHT_M,
                 "%s PrimaryFireFLH height %.2f m out of body" % (label, height_m))
+
+    # VERA-only slung cargo layout: vehicles hang below the belly, within the
+    # rotor span, with enough spacing for five tanks in two columns/three rows
+    # and enough altitude clearance for the JumpjetHeight cruise.
+    require(art["keys"].get("slingcargo", "").lower() == "yes",
+            "hlift-art.ini [HLIFT] SlingCargo=yes is required for visible slung vehicles")
+    require(art["keys"].get("slingcargoropes", "").lower() == "yes",
+            "hlift-art.ini [HLIFT] SlingCargoRopes=yes is required for suspension cables")
+    offset = parse_flh(art["keys"]["slingcargooffset"], "SlingCargoOffset")
+    spacing_parts = [p.strip() for p in art["keys"]["slingcargospacing"].split(",")]
+    require(len(spacing_parts) == 2 and all(p.lstrip("-").isdigit() for p in spacing_parts),
+            "SlingCargoSpacing must be two integers, got %r" % art["keys"]["slingcargospacing"])
+    spacing = tuple(int(p) for p in spacing_parts)
+    columns = int(art["keys"]["slingcargocolumns"])
+    max_cargo = int(art["keys"]["slingcargomax"])
+    require(1 <= columns <= 3, "SlingCargoColumns must be 1..3")
+    require(0 <= max_cargo <= 8, "SlingCargoMax must be 0..8")
+    require(columns == 2 and max_cargo == 5,
+            "HLIFT sling layout should be 2 columns and 5 vehicles")
+    require(spacing[0] > 0 and spacing[1] > 0,
+            "SlingCargoSpacing steps must be positive")
+    require(offset[2] <= -100,
+            "SlingCargoOffset height %d is not clearly below the belly" % offset[2])
+    clearance = -offset[2] + 96
+    jumpjet_height = int(unit["keys"]["jumpjetheight"])
+    require(clearance <= jumpjet_height,
+            "slung cargo clearance %d exceeds JumpjetHeight=%d" % (clearance, jumpjet_height))
+    rows = (max_cargo + columns - 1) // columns
+    rotor_half_fwd = BODY_LENGTH_M / 2.0 * leptons_per_m
+    rotor_half_lat = BODY_WIDTH_M / 2.0 * leptons_per_m
+    for row in range(rows):
+        fwd = offset[0] + row * spacing[0]
+        require(abs(fwd) <= rotor_half_fwd,
+                "slung row %d forward %d lepton is outside the rotor span" % (row, fwd))
+    for col in range(columns):
+        centered = 2 * col - (columns - 1)
+        lat = offset[1] + centered * spacing[1] // 2
+        require(abs(lat) <= rotor_half_lat,
+                "slung column %d lateral %d lepton is outside the rotor span" % (col, lat))
+    require(spacing[0] >= 180 and spacing[1] >= 120,
+            "SlingCargoSpacing is too tight for vehicle hulls")
+    require(offset[0] - spacing[0] <= 0 and offset[0] + (rows - 1) * spacing[0] >= 0,
+            "slung rows should straddle the hull centre")
 
 
 # ---------------------------------------------------------------------------

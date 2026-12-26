@@ -317,6 +317,11 @@ pub(crate) enum ShpDraw<'a> {
     Carried {
         carrier: [f32; 2],
         light_at: Option<crate::sim::components::DriveCoord>,
+        /// A slung cargo takes its carrier's hull facing instead of its own.
+        facing: Option<u16>,
+        /// VERA-only slung cargo: no lifted shadow, and `carrier` is already
+        /// the slot point rather than the carrier body point.
+        sling: bool,
         pieces: &'a mut Vec<ObjectPieceInstance>,
     },
 }
@@ -438,11 +443,15 @@ pub(crate) fn shp_visitor_with_smooth<'a>(
           mut draw: ShpDraw<'_>,
           entity: &crate::app::presentation::frame::ObjectRecord| {
         let stable_id = entity.stable_id();
-        let (carrier, carried_light_at) = match &draw {
+        let (carrier, carried_light_at, carried_facing, carried_sling) = match &draw {
             ShpDraw::Carried {
-                carrier, light_at, ..
-            } => (Some(*carrier), *light_at),
-            ShpDraw::Member(_) => (None, None),
+                carrier,
+                light_at,
+                facing,
+                sling,
+                ..
+            } => (Some(*carrier), *light_at, *facing, *sling),
+            ShpDraw::Member(_) => (None, None, None, false),
         };
         // Only a Unit is lifted (`Simulation::carryall_tote_target`).
         if carrier.is_some() && entity.category() != EntityCategory::Unit {
@@ -471,8 +480,12 @@ pub(crate) fn shp_visitor_with_smooth<'a>(
         // bounds use this same anchor, before any turret pitch cache is touched.
         // The screen cull reads only the position: most objects stop here.
         let (sx, sy) = if let Some(carrier) = carrier {
-            let [x, y] = super::units::carried_body_point(carrier, entity);
-            (x, y)
+            if carried_sling {
+                (carrier[0], carrier[1])
+            } else {
+                let [x, y] = super::units::carried_body_point(carrier, entity);
+                (x, y)
+            }
         } else {
             let [x, y] = entity.pose.screen;
             if entity.category() == EntityCategory::Structure {
@@ -704,7 +717,8 @@ pub(crate) fn shp_visitor_with_smooth<'a>(
                 rules,
                 sim.interner().resolve(entity.type_ref()),
                 entity,
-                render_pose.body,
+                carried_facing.unwrap_or(render_pose.body),
+                carried_facing,
                 cells.as_ref(),
             ) {
                 emit_unit_terrain_body(
@@ -824,7 +838,8 @@ pub(crate) fn shp_visitor_with_smooth<'a>(
                         rules,
                         type_str,
                         entity,
-                        render_pose.body,
+                        carried_facing.unwrap_or(render_pose.body),
+                        carried_facing,
                         cells.as_ref(),
                     ) else {
                         return;
@@ -1332,6 +1347,7 @@ pub(crate) fn shp_visitor_with_smooth<'a>(
             // Ares draws an admitted SHP Unit's shadow before its body; the
             // outer `Some` is the skip flag, set even when no frame draws.
             let ares_shadow = (ares_unit
+                && !carried_sling
                 && ares_shp_unit_shadow_admitted(actual_type, entity, draw_decision))
             .then(|| {
                 ares_shp_unit_shadow_piece(
@@ -1345,8 +1361,9 @@ pub(crate) fn shp_visitor_with_smooth<'a>(
                     parent_policy,
                 )
             });
-            let skip_embedded_shadow = ares_shadow.is_some();
+            let skip_embedded_shadow = ares_shadow.is_some() || carried_sling;
             let shadow = match entity.category() {
+                _ if carried_sling => None,
                 EntityCategory::Infantry if pod_draw => None,
                 EntityCategory::Infantry => infantry_air_shadow_piece(
                     atlas,
@@ -3343,6 +3360,7 @@ pub fn resolve_object_shp_frame(
         type_id,
         entity,
         facing,
+        None,
         cells,
     )
     .map(|(frame, _)| frame)
@@ -3405,11 +3423,20 @@ impl<'r> ShpUnitLayout<'r> {
     /// current 16-bit facing, as the draw reads it
     /// ([`ObjectRecord::shp_body_facing`](crate::app::presentation::frame::ObjectRecord::shp_body_facing)).
     fn body_frame(&self, entity: &crate::app::presentation::frame::ObjectRecord) -> Option<u16> {
+        self.body_frame_with_facing(entity, entity.shp_body_facing)
+    }
+
+    /// [`Self::body_frame`] with an explicit facing (a slung cargo takes its
+    /// carrier's hull heading).
+    fn body_frame_with_facing(
+        &self,
+        entity: &crate::app::presentation::frame::ObjectRecord,
+        facing: u16,
+    ) -> Option<u16> {
         if self.limpet_drone {
             // The +0xF8 Stage every object keeps (Firestorm's +0x84).
             return u16::try_from(entity.construction_stage_value()).ok();
         }
-        let facing = entity.shp_body_facing;
         let facings = self.actual_art.map_or_else(
             || {
                 self.actual
@@ -3461,6 +3488,7 @@ fn resolve_object_shp_frame_with_facing(
     type_id: &str,
     entity: &crate::app::presentation::frame::ObjectRecord,
     facing: u16,
+    facing_override: Option<u16>,
     cells: Option<&crate::map::resolved_terrain::NativeCellQuery<'_>>,
 ) -> Option<(u16, u16)> {
     let interner = runtime.map(|runtime| runtime.simulation.interner());
@@ -3491,9 +3519,10 @@ fn resolve_object_shp_frame_with_facing(
         // A retained signed/wide native layout can be outside the atlas frame
         // representation. Do not replace that failure with an infantry-facing
         // fallback, which would draw an unrelated valid frame.
+        let body_facing = facing_override.unwrap_or(entity.shp_body_facing);
         return ShpUnitLayout::of(actual, rules, interner, entity, cells)
-            .body_frame(entity)
-            .map(|frame| (frame, entity.shp_body_facing));
+            .body_frame_with_facing(entity, body_facing)
+            .map(|frame| (frame, body_facing));
     }
     if let (Some((doing, stage)), Some(set)) = (entity.infantry_sprite_pose(), sequence_set) {
         // Original518D93..518DC8: Doing-1 draws Tread16 only when the
@@ -3628,6 +3657,63 @@ mod tests {
         assert_eq!(draw(""), (false, Some(0), Some(32)));
         // `(((0x1000 + 0x2000) >> 11) + 1) >> 1` is bucket 3 of four frames.
         assert_eq!(draw("ImmuneToAbduction=yes\n"), (true, Some(12), Some(64)));
+    }
+
+    /// A slung cargo takes its carrier's hull facing instead of its own
+    /// (VERA-only `SlingCargo=yes`).
+    #[test]
+    fn a_slung_shp_cargo_takes_the_carrier_facing() {
+        use crate::map::entities::EntityCategory;
+        use crate::rules::ini_parser::IniFile;
+        use crate::rules::ruleset::RuleSet;
+        use crate::sim::game_entity::GameEntity;
+
+        let entity = GameEntity::test_default_of_category(
+            1,
+            "TANK",
+            "Americans",
+            0,
+            0,
+            EntityCategory::Unit,
+        );
+        let record = ObjectRecord::of_test_with_body_facing(
+            &entity,
+            crate::sim::movement::FacingClass::new(0, 0),
+        );
+        let art = IniFile::from_str("[TANK]\nVoxel=no\nFacings=8\nWalkFrames=1\n");
+        let mut rules = RuleSet::from_ini_with_fixed_art_for_test(
+            &IniFile::from_str(
+                "[VehicleTypes]\n0=TANK\n[TANK]\nStrength=100\nTurret=no\n",
+            ),
+            &art,
+        )
+        .unwrap();
+        rules.install_art_data(crate::rules::art_data::ArtRegistry::from_ini(&art));
+        let interner = crate::sim::intern::test_interner();
+        let layout = super::ShpUnitLayout::of(
+            rules.animation_sequence("TANK").unwrap(),
+            Some(&rules),
+            Some(&interner),
+            &record,
+            None,
+        );
+        let own = layout.body_frame(&record);
+        let carrier = layout.body_frame_with_facing(&record, 0x4000);
+        assert_ne!(own, carrier);
+        assert_eq!(own, Some(1), "north heading slot");
+        assert_eq!(carrier, Some(3), "east heading slot");
+        assert_eq!(
+            super::resolve_object_shp_frame_with_facing(
+                None,
+                Some(&rules),
+                "TANK",
+                &record,
+                0x4000,
+                Some(0x4000),
+                None,
+            ),
+            Some((3, 0x4000))
+        );
     }
 
     /// Firestorm 2.0's Unit SHP draw (`0x00652F2D` to `0x0065377F`): a

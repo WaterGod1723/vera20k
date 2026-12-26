@@ -1089,6 +1089,7 @@ pub(super) fn try_prepare_shot(
         rules,
         &super::fire_coord::FireSource {
             tar_com: tarcom,
+            hull_space: super::fire_coord::weapon_uses_hull_space(rules, weapon),
             ..super::fire_coord::FireSource::from(&snap)
         },
         obj,

@@ -562,6 +562,8 @@ struct VehicleGeometry {
     depth_xyz: [i32; 3],
     shadow_offset: [f32; 2],
     lift_correction: f32,
+    /// A slung cargo takes its carrier's sort height instead of its own.
+    sort_height_lift: Option<f32>,
 }
 
 impl VehicleGeometry {
@@ -620,6 +622,7 @@ impl VehicleGeometry {
             depth_xyz: [xyz[0], xyz[1], entity.place.world_z_leptons_off_map],
             shadow_offset: [0.0; 2],
             lift_correction: 0.0,
+            sort_height_lift: None,
         };
         let Some((motion, sample)) = motion
             .and_then(|motion| motion.sample(entity, band, native_air).map(|s| (motion, s)))
@@ -709,6 +712,25 @@ impl VehicleGeometry {
             let [x, y, z] = self.xyz;
             crate::sim::components::DriveCoord { x, y, z }
         })
+    }
+
+    fn sort_depth(
+        &self,
+        presentation: &MatchPresentationState,
+        entity: &ObjectRecord,
+        drawn_row_y: f32,
+        z: u8,
+        high_terrain: crate::render::locomotor_visual::HighTerrainLift,
+    ) -> f32 {
+        body_sort_depth_with_lift(
+            presentation,
+            entity,
+            drawn_row_y,
+            z,
+            self.lift_correction,
+            high_terrain,
+            self.sort_height_lift,
+        )
     }
 }
 
@@ -800,11 +822,33 @@ pub(super) fn body_sort_depth(
     lift_correction: f32,
     high_terrain: crate::render::locomotor_visual::HighTerrainLift,
 ) -> f32 {
-    compute_sprite_depth(
+    body_sort_depth_with_lift(
         presentation,
-        ground_sort_row(entity, drawn_row_y, high_terrain) + lift_correction,
+        entity,
+        drawn_row_y,
         z,
+        lift_correction,
+        high_terrain,
+        None,
     )
+}
+
+/// [`body_sort_depth`] with an optional sort-height lift (a slung cargo uses
+/// its carrier's height instead of its own).
+pub(super) fn body_sort_depth_with_lift(
+    presentation: &MatchPresentationState,
+    entity: &crate::app::presentation::frame::ObjectRecord,
+    drawn_row_y: f32,
+    z: u8,
+    lift_correction: f32,
+    high_terrain: crate::render::locomotor_visual::HighTerrainLift,
+    sort_height_lift: Option<f32>,
+) -> f32 {
+    let row = match sort_height_lift {
+        Some(lift) => drawn_row_y + lift,
+        None => ground_sort_row(entity, drawn_row_y, high_terrain),
+    };
+    compute_sprite_depth(presentation, row + lift_correction, z)
 }
 
 /// Iterate visible voxel units from EntityStore and build SpriteInstances.
@@ -977,11 +1021,12 @@ pub(crate) fn unit_visitor<'a>(
               objects: &mut PlannedObjects,
               entity: &crate::app::presentation::frame::ObjectRecord,
               member_band: EntityDrawBand,
-              shp_cargo: Option<&mut super::shp::ShpVisit<'_>>| {
+              mut shp_cargo: Option<&mut super::shp::ShpVisit<'_>>| {
             // One object's pieces: the visited member, or the cargo a Carryall
             // draws inside its own Draw_It (`carried`).
             let scene = &scene;
-            let mut draw = |entity: &crate::app::presentation::frame::ObjectRecord,
+            let mut draw = |caches: &mut crate::app::renderer_state::UnitFrameCaches,
+                            entity: &crate::app::presentation::frame::ObjectRecord,
                             carried: Option<CarriedDraw>,
                             pieces: &mut Vec<ObjectPieceInstance>|
              -> Option<DrawnBody> {
@@ -989,6 +1034,7 @@ pub(crate) fn unit_visitor<'a>(
                     return None;
                 }
                 let band = carried.map_or(member_band, |carried| carried.band);
+                let sling = carried.is_some_and(|carried| carried.sling);
                 // The screen cull reads only the position, and nothing between here
                 // and the waterline capture writes, so an object off the screen
                 // skips the admission work below.
@@ -1026,7 +1072,7 @@ pub(crate) fn unit_visitor<'a>(
                 }
                 let object_type =
                     rules.and_then(|rules| sim.interner().object_type(entity.type_ref(), rules));
-                let geometry = VehicleGeometry::read(
+                let mut geometry = VehicleGeometry::read(
                     entity,
                     band,
                     sim.session().binary_frame(),
@@ -1045,17 +1091,50 @@ pub(crate) fn unit_visitor<'a>(
                             })
                     },
                 );
-                let aircraft_shadow = aircraft_draw_shadow(entity, object_type, terrain, &geometry);
+                if let Some(carried) = carried.filter(|carried| carried.sling) {
+                    geometry.sort_height_lift = carried.sort_height_lift;
+                    geometry.tilt = None;
+                    geometry.body_offset_y = 0.0;
+                    geometry.committed_body_offset_y = 0.0;
+                    geometry.shadow_offset = [0.0; 2];
+                    geometry.lift_correction = 0.0;
+                    if let Some(xyz) = carried.world_xyz {
+                        geometry.xyz = xyz;
+                        geometry.depth_xyz = xyz;
+                    }
+                }
+                let aircraft_shadow = if sling {
+                    None
+                } else {
+                    aircraft_draw_shadow(entity, object_type, terrain, &geometry)
+                };
                 let mut render_pose = geometry.pose;
+                if let Some(facing) = carried.and_then(|carried| carried.facing) {
+                    render_pose.body = facing;
+                    render_pose.turret = facing;
+                    render_pose.barrel = facing;
+                }
+                if sling {
+                    render_pose.angles = [0.0; 2];
+                    render_pose.rocket_pitch = 0.0;
+                    render_pose.flight_tilt = None;
+                    render_pose.slope = None;
+                    render_pose.visual_lift = 0.0;
+                }
+                geometry.pose = render_pose;
                 // The array and its field share one bearing, independent of the hull.
-                let array = object_type
-                    .filter(|object| object.radar_arc < 360)
-                    .and_then(|_| {
-                        scene
-                            .presentation
-                            .radar_coverage()
-                            .array_pose(entity.stable_id())
-                    });
+                let array = (!sling)
+                    .then(|| {
+                        object_type
+                            .filter(|object| object.radar_arc < 360)
+                            .and_then(|_| {
+                                scene
+                                    .presentation
+                                    .radar_coverage()
+                                    .array_pose(entity.stable_id())
+                            })
+                    })
+                    .flatten();
                 if let Some((bearing, _)) = array {
                     render_pose.turret = bearing;
                 }
@@ -1104,7 +1183,10 @@ pub(crate) fn unit_visitor<'a>(
                 } else if matches!(body, BodyDraw::Pose(_)) {
                     body = BodyDraw::Composite;
                 }
-                let no_shadow = object_type.is_some_and(|object| object.no_shadow);
+                if sling && matches!(body, BodyDraw::Pose(_)) {
+                    body = BodyDraw::Composite;
+                }
+                let no_shadow = object_type.is_some_and(|object| object.no_shadow) || sling;
                 let type_str = type_name.as_ref();
                 // The type whose `NoSpawnAlt=` picked this draw, for the
                 // `%sWO` picture and declared-model lookups below.
@@ -1159,24 +1241,32 @@ pub(crate) fn unit_visitor<'a>(
                 // slope during gamemd's 3-frame transition, moved on with a
                 // smoothed body (`UnitMotion::pose`), then falls back to the
                 // stable terrain slope path.
-                let slope_state = render_pose
-                    .slope
-                    .map(render_slope_phase)
-                    .unwrap_or_else(|| {
-                        unit_render_slope_state(
-                            match_state.terrain_template(),
-                            entity,
-                            band,
-                            render_pose.angles,
-                        )
-                    });
+                let slope_state = if sling {
+                    UnitRenderSlopeState::Stable(0)
+                } else {
+                    render_pose
+                        .slope
+                        .map(render_slope_phase)
+                        .unwrap_or_else(|| {
+                            unit_render_slope_state(
+                                match_state.terrain_template(),
+                                entity,
+                                band,
+                                render_pose.angles,
+                            )
+                        })
+                };
                 // Lifted shadows read their own slope at the projected point.
                 let shadow_slope = if no_shadow || shadows::has_lifted_unit_shadow(entity) {
                     0
                 } else {
                     unit_shadow_slope(cells.as_ref(), entity.on_bridge(), geometry.xyz)
                 };
-                let interp_z = pos.z();
+                let interp_z = if sling {
+                    carried.and_then(|carried| carried.depth_z).unwrap_or_else(|| pos.z())
+                } else {
+                    pos.z()
+                };
                 let draw_state = draw_decision.state;
                 // A carried cargo has its Carryall's Location (AircraftClass::
                 // AI, SetLocation vt+0x1B4 at `0x004151AA`), so it is lit
@@ -1189,12 +1279,12 @@ pub(crate) fn unit_visitor<'a>(
                     );
                 let smooth_lift = (smooth_lighting && !non_additive_effect).then(|| {
                     let z_leptons = light_at.map_or(geometry.xyz[2], |c| c.z);
-                    let drop = if carried.is_some() && entity.on_carryall {
+                    let drop = if !sling && carried.is_some() && entity.on_carryall {
                         CARRIED_DROP_PIXELS as i32
                     } else {
                         0
                     };
-                    let ion_lift = if carried.is_some() {
+                    let ion_lift = if carried.is_some() && !sling {
                         i32::from(entity.ion_blast_lift_pixels())
                     } else {
                         0
@@ -1205,6 +1295,7 @@ pub(crate) fn unit_visitor<'a>(
                         - drop
                 });
                 let [center_x, center_y] = match carried {
+                    Some(carried) if sling => carried.point,
                     Some(carried) => carried_body_point(carried.point, entity),
                     None => [sx, sy],
                 };
@@ -1224,7 +1315,7 @@ pub(crate) fn unit_visitor<'a>(
                 // native display sort. It tests the cell the body is drawn in,
                 // where Foot depth's refinery term (0x00704350) looks too.
                 let [drawn_x, drawn_y, _] = geometry.depth_xyz;
-                let dock_depth_y_offset: f32 = if entity.miner.is_some()
+                let dock_depth_y_offset: f32 = if !sling && entity.miner.is_some()
                     && let (Ok(rx), Ok(ry)) =
                         (u16::try_from(drawn_x / 256), u16::try_from(drawn_y / 256))
                     && sim
@@ -1336,12 +1427,16 @@ pub(crate) fn unit_visitor<'a>(
 
                 // Sampled at the turret's frame, so the two sprites cannot disagree.
                 let body_facing = (render_pose.body >> 8) as u8;
-                let mut ground_pose = ground_pose_with_angles(
-                    entity,
-                    slope_state,
-                    sim.session().binary_frame(),
-                    render_pose.angles,
-                );
+                let mut ground_pose = if sling {
+                    None
+                } else {
+                    ground_pose_with_angles(
+                        entity,
+                        slope_state,
+                        sim.session().binary_frame(),
+                        render_pose.angles,
+                    )
+                };
                 if let Some(ground_pose) = ground_pose.as_mut() {
                     ground_pose.body_facing =
                         crate::render::vxl_raster::voxel_facing_step_u16(render_pose.body) * 8;
@@ -1493,7 +1588,9 @@ pub(crate) fn unit_visitor<'a>(
                 }
                 let body_pieces_start = pieces.len();
 
-                let mut lifted = if entity.on_carryall {
+                let mut lifted = if sling {
+                    None
+                } else if entity.on_carryall {
                     carried.and_then(|_| {
                         if !shadows::unit_shadow_admitted(entity, no_shadow, band) {
                             return None;
@@ -1520,6 +1617,7 @@ pub(crate) fn unit_visitor<'a>(
                     render_pose,
                     sample: geometry.sample.filter(|_| seen),
                     body_point,
+                    world_xyz: geometry.xyz,
                     committed_body_point: [
                         entity.pose.screen[0],
                         entity.pose.screen[1] - entity.pose.visual_lift
@@ -1631,6 +1729,7 @@ pub(crate) fn unit_visitor<'a>(
                             center: body_point,
                             depth: unit_depth,
                             lift_correction: geometry.lift_correction,
+                            sort_height_lift: geometry.sort_height_lift,
                             dock_depth_y_offset,
                             z: interp_z,
                             tint: body_tint,
@@ -1776,12 +1875,11 @@ pub(crate) fn unit_visitor<'a>(
                     ) {
                         let depth_y: f32 =
                             center_y + entry.offset_y + entry.pixel_size[1] + dock_depth_y_offset;
-                        let depth: f32 = body_sort_depth(
+                        let depth: f32 = geometry.sort_depth(
                             &match_state.match_presentation,
                             entity,
                             depth_y,
                             interp_z,
-                            geometry.lift_correction,
                             high_terrain,
                         );
                         let voxel_adjust = unit_depth.z_adjust as f32;
@@ -1819,7 +1917,7 @@ pub(crate) fn unit_visitor<'a>(
                         };
                         shadow.before_body(images, None, pieces);
                         let body_center = body_point;
-                        let body_depth = body_sort_depth(
+                        let body_depth = geometry.sort_depth(
                             &match_state.match_presentation,
                             entity,
                             body_center[1]
@@ -1827,7 +1925,6 @@ pub(crate) fn unit_visitor<'a>(
                                 + entry.pixel_size[1]
                                 + dock_depth_y_offset,
                             interp_z,
-                            geometry.lift_correction,
                             high_terrain,
                         );
                         let bounds = composite_draw_bounds([(entry, body_center)]);
@@ -1943,10 +2040,11 @@ pub(crate) fn unit_visitor<'a>(
             };
             pieces.clear();
             cargo_pieces.clear();
-            let Some(drawn) = draw(entity, None, &mut pieces) else {
+            let Some(drawn) = draw(caches, entity, None, &mut pieces) else {
                 return false;
             };
             let render_pose = drawn.render_pose;
+            let mut sling_rope_draws = Vec::new();
             // `AircraftClass::Draw_It @ 0x004144B0` draws a Carryall's first
             // passenger (vt+0x114) at its body point before its own shadow
             // and body (`0x0041461D..0x00414653`).
@@ -1959,20 +2057,115 @@ pub(crate) fn unit_visitor<'a>(
                     point: drawn.body_point,
                     band: drawn.band,
                     light_at: drawn.light_at,
+                    facing: None,
+                    sling: false,
+                    sort_height_lift: None,
+                    depth_z: None,
+                    world_xyz: None,
                 };
-                if draw(cargo, Some(carried), &mut cargo_pieces).is_none() {
+                if draw(caches, cargo, Some(carried), &mut cargo_pieces).is_none() {
                     cargo_pieces.clear();
                     // An SHP cargo: DrawIt's SHP arm (vt+0x558, `0x0073D38F`)
                     // at the same point.
-                    if let Some(shp) = shp_cargo {
+                    if let Some(shp) = shp_cargo.as_mut() {
                         shp(
                             caches,
                             super::shp::ShpDraw::Carried {
                                 carrier: drawn.body_point,
                                 light_at: drawn.light_at,
+                                facing: None,
+                                sling: false,
                                 pieces: &mut cargo_pieces,
                             },
                             cargo,
+                        );
+                    }
+                }
+            }
+            // VERA-only slung cargo: a `SlingCargo=yes` Unit transport draws
+            // its vehicle-category passengers externally under the hull, in
+            // stable ascending-id slots, while clearance above ground allows.
+            let sling_art = if entity.category() == EntityCategory::Unit
+                && entity.details().slung_cargo.is_some()
+            {
+                rules.and_then(|rules| {
+                    let name = sim.interner().resolve(entity.type_ref());
+                    let image = sim
+                        .interner()
+                        .object_type(entity.type_ref(), rules)
+                        .map_or("", |object| object.image.as_str());
+                    Some(art_reg?.resolve_sling_cargo(name, image))
+                })
+            } else {
+                None
+            };
+            if let Some(sling_art) = sling_art.filter(|art| {
+                sling_cargo_visible(art, entity.place.flight_height)
+            }) && let Some(ids) = entity.details().slung_cargo.as_deref()
+            {
+                let carrier_xyz = drawn.world_xyz;
+                let facing = render_pose.body;
+                let light_at = drawn.light_at.or(Some(crate::sim::components::DriveCoord {
+                    x: carrier_xyz[0],
+                    y: carrier_xyz[1],
+                    z: carrier_xyz[2],
+                }));
+                let sort_height_lift =
+                    crate::render::locomotor_visual::height_lift_px(
+                        entity,
+                        frame.high_terrain_lift(),
+                    );
+                let count = ids.len();
+                for (index, cargo_id) in ids.iter().copied().enumerate() {
+                    let Some(cargo) = frame.object(cargo_id) else {
+                        continue;
+                    };
+                    if cargo.category() != EntityCategory::Unit
+                        || !cargo.is_object_alive()
+                        || cargo.dying
+                    {
+                        continue;
+                    }
+                    let slot = sling_cargo_slot(&sling_art, index, count);
+                    let point = sling_slot_point(
+                        drawn.body_point,
+                        carrier_xyz,
+                        facing,
+                        slot,
+                    );
+                    let carried = CarriedDraw {
+                        point,
+                        band: drawn.band,
+                        light_at,
+                        facing: Some(facing),
+                        sling: true,
+                        sort_height_lift: Some(sort_height_lift),
+                        depth_z: Some(entity.position.z()),
+                        world_xyz: Some(carrier_xyz),
+                    };
+                    if draw(caches, cargo, Some(carried), &mut cargo_pieces).is_none() {
+                        cargo_pieces.clear();
+                        if let Some(shp) = shp_cargo.as_mut() {
+                            shp(
+                                caches,
+                                super::shp::ShpDraw::Carried {
+                                    carrier: point,
+                                    light_at,
+                                    facing: Some(facing),
+                                    sling: true,
+                                    pieces: &mut cargo_pieces,
+                                },
+                                cargo,
+                            );
+                        }
+                    }
+                    if sling_art.ropes {
+                        push_sling_ropes(
+                            &mut sling_rope_draws,
+                            carrier_xyz,
+                            facing,
+                            slot,
+                            surface_view,
                         );
                     }
                 }
@@ -2004,21 +2197,18 @@ pub(crate) fn unit_visitor<'a>(
                         sink.append(&mut cargo_pieces);
                         sink.append(&mut pieces);
                     });
-                    if let Some(rules) = rules {
-                        planned.tail_draws =
-                            crate::app::presentation::target_lines::target_laser_draws(
-                                Some(match_state.match_presentation.effects().unit_motion()),
-                                entity,
-                                sim,
-                                rules,
-                                || {
-                                    match_state
-                                        .match_presentation
-                                        .surface_palette()
-                                },
-                                surface_view,
-                            );
-                    }
+                    let mut tail_draws = rules.map_or_else(Vec::new, |rules| {
+                        crate::app::presentation::target_lines::target_laser_draws(
+                            Some(match_state.match_presentation.effects().unit_motion()),
+                            entity,
+                            sim,
+                            rules,
+                            || match_state.match_presentation.surface_palette(),
+                            surface_view,
+                        )
+                    });
+                    tail_draws.extend(sling_rope_draws.drain(..));
+                    planned.tail_draws = tail_draws;
                 }
             }
             same_rules && entity.category() == EntityCategory::Unit
@@ -2072,13 +2262,168 @@ pub(crate) fn carried_admission(
     .filter(|decision| decision.visible)
 }
 
-/// Where a Carryall draws its cargo ([`unit_visitor`]): its own body point
-/// and Display band, and the point it is lit at.
+/// Where a transport draws its cargo ([`unit_visitor`]): the body point,
+/// Display band, light point, optional facing override (sling cargo takes
+/// the carrier's hull heading), and the carrier's sort height for slung cargo.
 #[derive(Debug, Clone, Copy)]
 struct CarriedDraw {
     point: [f32; 2],
     band: EntityDrawBand,
     light_at: Option<crate::sim::components::DriveCoord>,
+    facing: Option<u16>,
+    sling: bool,
+    sort_height_lift: Option<f32>,
+    depth_z: Option<u8>,
+    world_xyz: Option<[i32; 3]>,
+}
+
+/// Minimum clearance in leptons a slung cargo keeps above the ground before
+/// it is hidden (carrier flight height must cover the downward offset plus
+/// this vehicle-height margin).
+pub(crate) const SLING_CARGO_CLEARANCE_LEPTONS: i32 = 96;
+/// Approximate height of a slung vehicle above its wheel plane, used for
+/// rope ends and the low-altitude clearance margin.
+pub(crate) const SLING_CARGO_HEIGHT_LEPTONS: i32 = 96;
+/// Height in carrier-local leptons where suspension ropes meet the hull.
+pub(crate) const SLING_ROPE_ATTACH_HEIGHT_LEPTONS: i32 = 36;
+/// Lateral half-spacing of the two ropes per slung vehicle.
+pub(crate) const SLING_ROPE_SPREAD_LEPTONS: i32 = 28;
+
+/// Whether a `SlingCargo=` transport at `flight_height` draws its slung cargo
+/// above ground. Keeps low/landed carriers from drawing cargo underground.
+pub(crate) fn sling_cargo_visible(
+    art: &crate::rules::art_data::SlingCargoArt,
+    flight_height: i32,
+) -> bool {
+    if !art.enabled || art.max == 0 {
+        return false;
+    }
+    let below = art.offset[2].min(0).saturating_neg();
+    flight_height >= below.saturating_add(SLING_CARGO_CLEARANCE_LEPTONS)
+}
+
+/// Local FLH (forward, lateral, height) slot for slung cargo `index` of
+/// `count`, row-major with symmetric columns; a lone vehicle on the last
+/// row centres on the lateral axis.
+pub(crate) fn sling_cargo_slot(
+    art: &crate::rules::art_data::SlingCargoArt,
+    index: usize,
+    count: usize,
+) -> [i32; 3] {
+    let columns = usize::from(art.columns.max(1));
+    let row = index / columns;
+    let col = index % columns;
+    let in_row = count
+        .saturating_sub(row * columns)
+        .min(columns)
+        .max(1);
+    let lateral = if in_row <= 1 {
+        art.offset[1]
+    } else {
+        let centered = (2 * col as i32) - (in_row as i32 - 1);
+        art.offset[1] + centered * art.spacing[1] / 2
+    };
+    [
+        art.offset[0] + row as i32 * art.spacing[0],
+        lateral,
+        art.offset[2],
+    ]
+}
+
+/// Rotate a local FLH offset by `facing` into a world lepton delta.
+pub(crate) fn sling_local_world_delta(facing: u16, local: [i32; 3]) -> [i32; 3] {
+    crate::util::flh_transform::native_flh_world_delta_xyz(
+        local[0],
+        local[1],
+        local[2],
+        [0.0; 3],
+        crate::util::flh_transform::FlhFacings {
+            aim: facing,
+            body: facing,
+            matrix: facing,
+        },
+        0,
+        crate::util::flh_transform::FlhBasis::Locomotor(None),
+    )
+    .map_or([0, 0, local[2]], |(x, y, z)| [x, y, z])
+}
+
+/// Project a local FLH offset at the carrier's world point into a screen
+/// delta, added to the carrier's drawn body point.
+fn sling_slot_point(
+    body_point: [f32; 2],
+    carrier_xyz: [i32; 3],
+    facing: u16,
+    local: [i32; 3],
+) -> [f32; 2] {
+    let [dx, dy, dz] = sling_local_world_delta(facing, local);
+    let base = crate::util::lepton::absolute_leptons_to_screen(
+        carrier_xyz[0],
+        carrier_xyz[1],
+        carrier_xyz[2],
+    );
+    let target = crate::util::lepton::absolute_leptons_to_screen(
+        carrier_xyz[0].wrapping_add(dx),
+        carrier_xyz[1].wrapping_add(dy),
+        carrier_xyz[2].wrapping_add(dz),
+    );
+    [
+        body_point[0] + target.0 - base.0,
+        body_point[1] + target.1 - base.1,
+    ]
+}
+
+/// Suspension rope lines for one slung cargo slot, relative to `view`.
+fn push_sling_ropes(
+    draws: &mut Vec<crate::render::surface_line::SurfaceDraw>,
+    carrier_xyz: [i32; 3],
+    facing: u16,
+    slot: [i32; 3],
+    view: crate::render::surface_line::SurfaceLineViewport,
+) {
+    use crate::render::native_surface_format::RGB565;
+    use crate::render::surface_line::{SurfaceDraw, SurfaceLine, SurfaceLineBlend};
+    let color = RGB565.pack_rgb8([54, 50, 44]);
+    let top_h = SLING_ROPE_ATTACH_HEIGHT_LEPTONS;
+    let bottom_h = slot[2].saturating_add(SLING_CARGO_HEIGHT_LEPTONS);
+    for side in [-SLING_ROPE_SPREAD_LEPTONS, SLING_ROPE_SPREAD_LEPTONS] {
+        let top_local = [slot[0], slot[1] + side, top_h];
+        let bottom_local = [slot[0], slot[1] + side, bottom_h];
+        let top = sling_local_world_delta(facing, top_local);
+        let bottom = sling_local_world_delta(facing, bottom_local);
+        let top_world = [
+            carrier_xyz[0].wrapping_add(top[0]),
+            carrier_xyz[1].wrapping_add(top[1]),
+            carrier_xyz[2].wrapping_add(top[2]),
+        ];
+        let bottom_world = [
+            carrier_xyz[0].wrapping_add(bottom[0]),
+            carrier_xyz[1].wrapping_add(bottom[1]),
+            carrier_xyz[2].wrapping_add(bottom[2]),
+        ];
+        let project = |coord: [i32; 3]| {
+            let (x, y) = crate::util::lepton::absolute_leptons_to_screen(
+                coord[0], coord[1], coord[2],
+            );
+            [
+                (x as i32).wrapping_sub(view.camera[0]),
+                (y as i32).wrapping_sub(view.camera[1]),
+            ]
+        };
+        draws.push(SurfaceDraw::Line(SurfaceLine {
+            from: project(top_world),
+            to: project(bottom_world),
+            z_adjust: [
+                14i32.wrapping_sub(crate::util::native_x87::adjust_for_z_standard(
+                    top_world[2],
+                )),
+                14i32.wrapping_sub(crate::util::native_x87::adjust_for_z_standard(
+                    bottom_world[2],
+                )),
+            ],
+            blend: SurfaceLineBlend::Replace(color),
+        }));
+    }
 }
 
 /// What one object's draw leaves for its Display member's tail and for the
@@ -2088,6 +2433,8 @@ struct DrawnBody {
     sample: Option<UnitSample>,
     /// The body point after the Fly Draw_Point ([`aircraft_body_offset_y`]).
     body_point: [f32; 2],
+    /// The carrier's world position (leptons) for slung slot projection.
+    world_xyz: [i32; 3],
     committed_body_point: [f32; 2],
     band: EntityDrawBand,
     /// The point its light was read at ([`voxel_body_light`]); `None` at
@@ -2643,12 +2990,11 @@ fn emit_pose_sprite(
     };
     let entry = stale.unwrap_or(clean);
     let depth_y = center_y + entry.offset_y + entry.pixel_size[1];
-    let depth = body_sort_depth(
+    let depth = geometry.sort_depth(
         scene.presentation,
         entity,
         depth_y,
         z,
-        geometry.lift_correction,
         scene.frame.high_terrain_lift(),
     );
     let voxel_adjust = unit_depth.z_adjust as f32;
@@ -3138,12 +3484,11 @@ fn emit_turret_unit_sprites(
         Some((e, _)) => center_y + e.offset_y + e.pixel_size[1] + dock_depth_y_offset,
         None => center_y + dock_depth_y_offset,
     };
-    let entity_depth: f32 = body_sort_depth(
+    let entity_depth: f32 = geometry.sort_depth(
         scene.presentation,
         entity,
         entity_depth_y,
         z,
-        geometry.lift_correction,
         scene.frame.high_terrain_lift(),
     );
 
@@ -3606,5 +3951,111 @@ mod tests {
             voxel_shadow_z_gradient(true),
             pack_voxel_z_gradient(ZGradient::Vertical, false)
         );
+    }
+
+    #[test]
+    fn sling_cargo_hides_when_clearance_is_insufficient() {
+        let mut art = crate::rules::art_data::SlingCargoArt {
+            enabled: true,
+            offset: [-230, 0, -200],
+            spacing: [230, 170],
+            columns: 2,
+            max: 5,
+            ropes: true,
+        };
+        assert!(sling_cargo_visible(&art, 296));
+        assert!(!sling_cargo_visible(&art, 295));
+        assert!(!sling_cargo_visible(&art, 0));
+        art.offset[2] = 40;
+        assert!(sling_cargo_visible(&art, 96));
+        assert!(!sling_cargo_visible(&art, 95));
+        art.enabled = false;
+        assert!(!sling_cargo_visible(&art, 500));
+        art.enabled = true;
+        art.max = 0;
+        assert!(!sling_cargo_visible(&art, 500));
+    }
+
+    #[test]
+    fn sling_cargo_slots_are_row_major_and_centre_the_last_row() {
+        let art = crate::rules::art_data::SlingCargoArt {
+            enabled: true,
+            offset: [-230, 0, -200],
+            spacing: [230, 170],
+            columns: 2,
+            max: 5,
+            ropes: true,
+        };
+        let slots: Vec<_> = (0..5).map(|i| sling_cargo_slot(&art, i, 5)).collect();
+        assert_eq!(
+            slots,
+            [
+                [-230, -85, -200],
+                [-230, 85, -200],
+                [0, -85, -200],
+                [0, 85, -200],
+                [230, 0, -200],
+            ]
+        );
+        let three = crate::rules::art_data::SlingCargoArt {
+            columns: 3,
+            ..art
+        };
+        assert_eq!(
+            (0..5).map(|i| sling_cargo_slot(&three, i, 5)).collect::<Vec<_>>(),
+            [
+                [-230, -170, -200],
+                [-230, 0, -200],
+                [-230, 170, -200],
+                [0, -85, -200],
+                [0, 85, -200],
+            ]
+        );
+    }
+
+    #[test]
+    fn sling_cargo_offsets_rotate_with_the_carrier_facing_and_go_below() {
+        // Facing 0 is north (-Y); facing 16384 is east (+X).
+        assert_eq!(sling_local_world_delta(0, [100, 0, -200]), [0, -100, -200]);
+        assert_eq!(
+            sling_local_world_delta(16384, [100, 0, -200]),
+            [100, 0, -200]
+        );
+        let body_point = [100.0, 200.0];
+        let carrier_xyz = [1024, 2048, 0];
+        let north = sling_slot_point(body_point, carrier_xyz, 0, [100, 0, -200]);
+        let east = sling_slot_point(body_point, carrier_xyz, 16384, [100, 0, -200]);
+        let base = crate::util::lepton::absolute_leptons_to_screen(
+            carrier_xyz[0],
+            carrier_xyz[1],
+            carrier_xyz[2],
+        );
+        let north_target = crate::util::lepton::absolute_leptons_to_screen(
+            carrier_xyz[0],
+            carrier_xyz[1] - 100,
+            carrier_xyz[2] - 200,
+        );
+        let east_target = crate::util::lepton::absolute_leptons_to_screen(
+            carrier_xyz[0] + 100,
+            carrier_xyz[1],
+            carrier_xyz[2] - 200,
+        );
+        assert_eq!(
+            north,
+            [
+                body_point[0] + north_target.0 - base.0,
+                body_point[1] + north_target.1 - base.1,
+            ]
+        );
+        assert_eq!(
+            east,
+            [
+                body_point[0] + east_target.0 - base.0,
+                body_point[1] + east_target.1 - base.1,
+            ]
+        );
+        assert_ne!(north, east);
+        // Negative height moves the slot down the screen, never up.
+        assert!(north[1] > body_point[1]);
     }
 }

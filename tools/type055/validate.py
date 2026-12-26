@@ -30,8 +30,11 @@ RUNTIME_FILES = [
     "T055ICON.png",
     "T055VLSMissile.glb",
     "T055VLSMissile.mask.png",
+    "T055VLSFlash.png",
+    "T055VLSSmoke.png",
 ]
 ART_FILES = ["T055.glb", "T055.mask.png", "T055ICON.png"]
+FX_FILES = ["T055VLSFlash.png", "T055VLSSmoke.png"]
 
 MOD_INI_LIMIT = 64 * 1024
 GLB_BUDGET = 1536 * 1024          # 1.5 MiB design budget
@@ -41,8 +44,19 @@ HULL_LENGTH_M = 180.0
 TURRET_LENGTH_M = 36.0            # TurretOffset=164 leptons -> 36.0 m at 820/180
 PRIMARY_MUZZLE_M = 8.0
 TRUNNION_HEIGHT_M = 13.35
-SECONDARY_AFT_M = 4.2
-SECONDARY_HEIGHT_M = 11.6
+# Hull-fixed VLS launch cell: forward 98 leptons (~21.5 m) centres the
+# SecondaryFireFLH on the forward 8x8 VLS block (16.9-26.1 m forward),
+# lateral 17 leptons is its outer cell column (burst parity alternates +-17),
+# height 54 leptons (~11.9 m) is the hatch top.
+VLS_CELL_FORWARD_M = 21.5
+VLS_CELL_LATERAL_LEPTONS = 17
+VLS_CELL_HEIGHT_M = 11.86
+MISSILE_MODEL_SIZE_LEPTONS = 144
+MISSILE_BODY_LENGTH_M = 5.28
+VLS_FLASH_PICTURE = [48, 48]
+VLS_FLASH_FRAMES = 8
+VLS_SMOKE_PICTURE = [28, 28]
+VLS_SMOKE_FRAMES = 6
 FORBIDDEN_EXTENSIONS = (
     "KHR_draco_mesh_compression",
     "EXT_meshopt_compression",
@@ -144,6 +158,102 @@ def decode_png(data):
         prev = line
     header["data"] = b"".join(rows)
     return header
+
+
+# ---------------------------------------------------------------------------
+# APNG (VLS launch effects)
+# ---------------------------------------------------------------------------
+def decode_apng(data):
+    """Decode whole-canvas RGBA APNG frames; returns header facts and frames."""
+    header = png_header(data)
+    require(header["bit_depth"] == 8, "APNG bit depth must be 8")
+    require(header["color_type"] == 6, "APNG colour type must be 6 (RGBA)")
+    require(header["compression"] == 0 and header["filter"] == 0, "unsupported PNG compression/filter")
+    require(header["interlace"] == 0, "interlaced APNG not supported")
+    chunks = []
+    pos = 8
+    while pos + 12 <= len(data):
+        (length,) = struct.unpack(">I", data[pos:pos + 4])
+        ctype = data[pos + 4:pos + 8]
+        payload = data[pos + 8:pos + 8 + length]
+        chunks.append((ctype, payload))
+        pos += 12 + length
+        if ctype == b"IEND":
+            break
+    actl = [payload for ctype, payload in chunks if ctype == b"acTL"]
+    require(len(actl) == 1, "APNG must have exactly one acTL chunk")
+    num_frames, num_plays = struct.unpack(">II", actl[0])
+    require(num_plays == 0, "APNG must loop forever-flag 0 (one-shot via LoopCount)")
+    frames = []
+    sequence = 0
+    for ctype, payload in chunks:
+        if ctype == b"fcTL":
+            seq, w, h, x, y, delay_num, delay_den, dispose, blend = struct.unpack(">IIIIIHHBB", payload)
+            require(seq == sequence, "APNG fcTL sequence mismatch")
+            sequence += 1
+            require((x, y) == (0, 0), "APNG frames must be whole-canvas")
+            require((w, h) == (header["width"], header["height"]), "APNG frame size mismatch")
+            require(dispose in (0, 1), "APNG frame dispose must be none/background")
+            require(blend == 0, "APNG frame blend must be source")
+            require(delay_den > 0 and delay_num > 0, "APNG frame delay must be positive")
+            frames.append(bytearray())
+        elif ctype == b"IDAT":
+            require(len(frames) == 1, "APNG IDAT must belong to frame 0")
+            frames[0].extend(payload)
+        elif ctype == b"fdAT":
+            require(len(frames) >= 2, "APNG fdAT must follow a later fcTL")
+            (seq,) = struct.unpack_from(">I", payload, 0)
+            require(seq == sequence, "APNG fdAT sequence mismatch")
+            sequence += 1
+            frames[-1].extend(payload[4:])
+    require(len(frames) == num_frames, "APNG acTL frame count disagrees with fcTL count")
+    w, h = header["width"], header["height"]
+    decoded = []
+    for index, compressed in enumerate(frames):
+        require(len(compressed) > 0, "APNG frame %d has no image data" % index)
+        raw = zlib.decompress(bytes(compressed))
+        stride = w * 4
+        require(len(raw) == (stride + 1) * h, "APNG frame %d data length mismatch" % index)
+        pixels = bytearray()
+        for y in range(h):
+            off = y * (stride + 1)
+            require(raw[off] == 0, "APNG frame %d must use filter 0" % index)
+            pixels.extend(raw[off + 1:off + 1 + stride])
+        decoded.append(bytes(pixels))
+    return {
+        "width": w, "height": h, "frames": decoded,
+        "num_frames": num_frames,
+    }
+
+
+def apng_effect_checks(path, picture_size, expected_frames, min_pixels, min_alpha, label):
+    data = open(path, "rb").read()
+    info = decode_apng(data)
+    require(info["num_frames"] == expected_frames,
+            "%s must have %d APNG frames, got %d" % (label, expected_frames, info["num_frames"]))
+    require(
+        (info["width"], info["height"]) == (picture_size[0] * 2, picture_size[1] * 2),
+        "%s must be 2x PictureSize %dx%d, got %dx%d" % (
+            label, picture_size[0], picture_size[1], info["width"], info["height"]),
+    )
+    seen = set()
+    coverage = []
+    for index, pixels in enumerate(info["frames"]):
+        alphas = pixels[3::4]
+        nonzero = sum(1 for a in alphas if a > 0)
+        peak = max(alphas)
+        require(nonzero >= min_pixels,
+                "%s frame %d is blank (%d visible pixels)" % (label, index, nonzero))
+        require(peak >= min_alpha,
+                "%s frame %d too faint (max alpha %d)" % (label, index, peak))
+        digest = sha256(pixels).hexdigest()
+        require(digest not in seen, "%s frame %d duplicates an earlier frame" % (label, index))
+        seen.add(digest)
+        coverage.append(nonzero)
+    # The last frame must leave no opaque core behind: a launch effect fades.
+    tail_peak = max(info["frames"][-1][3::4])
+    require(tail_peak <= 200, "%s must fade out by its last frame (max alpha %d)" % (label, tail_peak))
+    return {"bytes": len(data), "frames": info["num_frames"], "coverage": coverage}
 
 
 # ---------------------------------------------------------------------------
@@ -552,15 +662,16 @@ EXPECTED_T055 = {
     "DieSound": "GenVehicleDie",
 }
 EXPECTED_WEAPONS = {
-    "T055Gun": {"Damage": "125", "ROF": "45", "Range": "9", "Projectile": "T055Shell", "Speed": "100", "Warhead": "T055HE"},
-    "T055GunE": {"Damage": "150", "ROF": "36", "Range": "9", "Projectile": "T055Shell", "Speed": "100", "Warhead": "T055HE"},
-    "T055VLS": {"Damage": "200", "Burst": "2", "ROF": "150", "Range": "11", "Projectile": "T055VLSMissile", "Speed": "80", "Warhead": "T055VLSWH", "Anim": "GUNFIRE"},
-    "T055VLSE": {"Damage": "250", "Burst": "2", "ROF": "120", "Range": "11", "Projectile": "T055VLSMissile", "Speed": "80", "Warhead": "T055VLSWH", "Anim": "GUNFIRE"},
+    "T055Gun": {"Damage": "125", "ROF": "45", "Range": "9", "Projectile": "T055Shell", "Speed": "100", "Warhead": "T055HE", "Anim": "GUNFIRE"},
+    "T055GunE": {"Damage": "150", "ROF": "36", "Range": "9", "Projectile": "T055Shell", "Speed": "100", "Warhead": "T055HE", "Anim": "GUNFIRE"},
+    "T055VLS": {"Damage": "200", "Burst": "2", "ROF": "150", "Range": "11", "Projectile": "T055VLSMissile", "Speed": "80", "Warhead": "T055VLSWH", "Anim": "T055VLSFlash"},
+    "T055VLSE": {"Damage": "250", "Burst": "2", "ROF": "120", "Range": "11", "Projectile": "T055VLSMissile", "Speed": "80", "Warhead": "T055VLSWH", "Anim": "T055VLSFlash"},
 }
 EXPECTED_PROJECTILES = {
-    "T055Shell": {"Image": "120MM", "Arcing": "no", "AA": "no", "AG": "yes", "Shadow": "no", "Inviso": "no"},
+    "T055Shell": {"Image": "120MM", "Arcing": "yes", "AA": "no", "AG": "yes", "Shadow": "no", "Inviso": "no",
+                  "SubjectToCliffs": "yes", "SubjectToElevation": "yes", "SubjectToWalls": "yes"},
     "T055VLSMissile": {"Image": "T055VLSArt", "AA": "yes", "AG": "yes", "Arm": "2", "Proximity": "no", "ROT": "20",
-                       "ColdLaunch": "yes", "ColdLaunchSpeed": "32", "ColdLaunchFrames": "30",
+                       "ColdLaunch": "yes", "ColdLaunchSpeed": "14", "ColdLaunchFrames": "30",
                        "CourseLockDuration": "15", "Acceleration": "2",
                        "Ranged": "yes", "Shadow": "no", "SubjectToCliffs": "no", "SubjectToElevation": "no",
                        "SubjectToWalls": "no"},
@@ -588,18 +699,38 @@ EXPECTED_GRAPHICS = {
     "Model": "T055.glb",
     "ModelSize": "820",
     "PrimaryFireFLH": "36,0,61",
-    "SecondaryFireFLH": "-19,0,53",
+    "SecondaryFireFLH": "98,17,54",
     "CameoPicture": "T055ICON.png",
 }
 EXPECTED_MISSILE_GRAPHICS = {
     "Voxel": "yes",
     "Model": "T055VLSMissile.glb",
-    "ModelSize": "240",
+    "ModelSize": str(MISSILE_MODEL_SIZE_LEPTONS),
     "UseLineTrail": "yes",
     "LineTrailColor": "60,208,255",
     "LineTrailColorDecrement": "16",
-    "Trailer": "DURASMOKE",
-    "SpawnDelay": "2",
+    "Trailer": "T055VLSSmoke",
+    "SpawnDelay": "1",
+}
+EXPECTED_ANIMATIONS = {
+    "T055VLSFlash": "T055VLSFlash",
+    "T055VLSSmoke": "T055VLSSmoke",
+}
+EXPECTED_FX_GRAPHICS = {
+    "T055VLSFlash": {
+        "Picture": "T055VLSFlash.png",
+        "PictureSize": "%d,%d" % tuple(VLS_FLASH_PICTURE),
+        "Start": "0", "LoopStart": "0",
+        "LoopEnd": str(VLS_FLASH_FRAMES), "End": str(VLS_FLASH_FRAMES),
+        "LoopCount": "1", "Rate": "300",
+    },
+    "T055VLSSmoke": {
+        "Picture": "T055VLSSmoke.png",
+        "PictureSize": "%d,%d" % tuple(VLS_SMOKE_PICTURE),
+        "Start": "0", "LoopStart": "0",
+        "LoopEnd": str(VLS_SMOKE_FRAMES), "End": str(VLS_SMOKE_FRAMES),
+        "LoopCount": "1", "Rate": "180",
+    },
 }
 OWNER_COUNTRIES = ["British", "French", "Germans", "Americans", "Alliance", "Russians",
                    "Confederation", "Africans", "Arabs", "YuriCountry"]
@@ -640,6 +771,9 @@ def validate_ini(mod_dir):
     for wh in ("T055HE", "T055VLSWH"):
         require(any(v.upper() == wh for v in data["warheads"]["keys"].values()),
                 "[Warheads] must register %s" % wh)
+    require("animations" in data, "t055-data.ini lacks [Animations]")
+    for key, expected in EXPECTED_ANIMATIONS.items():
+        require_key(data["animations"], key, expected, "t055-data.ini [Animations]")
 
     require("t055" in data, "t055-data.ini lacks [T055]")
     unit = data["t055"]
@@ -698,6 +832,19 @@ def validate_ini(mod_dir):
         require_key(missile_art, key, expected, "t055-graphics.ini [T055VLSArt]")
     require(os.path.isfile(os.path.join(mod_dir, missile_art["keys"]["model"])),
             "t055-graphics.ini references missing file %s" % missile_art["keys"]["model"])
+    for effect_name, expected in EXPECTED_FX_GRAPHICS.items():
+        require(effect_name.lower() in graphics, "t055-graphics.ini lacks [%s]" % effect_name)
+        section = graphics[effect_name.lower()]
+        require(
+            set(section["keys"]) == {key.lower() for key in expected},
+            "t055-graphics.ini [%s] keys %s, expected exactly %s" % (
+                effect_name, sorted(section["keys"]), sorted(key.lower() for key in expected)),
+        )
+        for key, value in expected.items():
+            require_key(section, key, value, "t055-graphics.ini [%s]" % effect_name)
+        picture = section["keys"]["picture"]
+        require(os.path.isfile(os.path.join(mod_dir, picture)),
+                "t055-graphics.ini references missing file %s" % picture)
 
     for filename, expected in EXPECTED_STRINGS.items():
         sections, _ = ini_sections(os.path.join(mod_dir, filename))
@@ -727,13 +874,69 @@ def validate_scaling(art, unit, bounds):
             "PrimaryFireFLH forward is %.2f m, expected ~%.2f m" % (p[0] / leptons_per_m, PRIMARY_MUZZLE_M))
     require(abs(p[2] / leptons_per_m - TRUNNION_HEIGHT_M) <= 0.3,
             "PrimaryFireFLH height is %.2f m, expected ~%.2f m" % (p[2] / leptons_per_m, TRUNNION_HEIGHT_M))
-    require(abs(-s[0] / leptons_per_m - SECONDARY_AFT_M) <= 0.25,
-            "SecondaryFireFLH aft offset is %.2f m, expected ~%.2f m" % (-s[0] / leptons_per_m, SECONDARY_AFT_M))
-    require(abs(s[2] / leptons_per_m - SECONDARY_HEIGHT_M) <= 0.3,
-            "SecondaryFireFLH height is %.2f m, expected ~%.2f m" % (s[2] / leptons_per_m, SECONDARY_HEIGHT_M))
+    require(abs(s[0] / leptons_per_m - VLS_CELL_FORWARD_M) <= 0.25,
+            "SecondaryFireFLH forward is %.2f m, expected ~%.2f m (VLS block centre)" % (
+                s[0] / leptons_per_m, VLS_CELL_FORWARD_M))
+    require(s[0] > 0, "SecondaryFireFLH must launch forward on the hull, not aft")
+    require(abs(s[1] - VLS_CELL_LATERAL_LEPTONS) <= 0.001,
+            "SecondaryFireFLH lateral is %.2f leptons, expected %d (outer VLS cell column)" % (
+                s[1], VLS_CELL_LATERAL_LEPTONS))
+    require(abs(s[2] / leptons_per_m - VLS_CELL_HEIGHT_M) <= 0.3,
+            "SecondaryFireFLH height is %.2f m, expected ~%.2f m (hatch top)" % (
+                s[2] / leptons_per_m, VLS_CELL_HEIGHT_M))
     # Hull stations / turret station agreement (body bounds only; design value).
     require(abs(offset_m - 36.0) <= 0.05, "TurretOffset should place the turret at Y=-36 m")
     require(ratio > 0, "bad ratio")
+
+
+def validate_launch_geometry(art, launch_keys, missile_bounds):
+    """The launch cell, slowed cold launch and smaller missile fit together."""
+    hatch_z = float(art["keys"]["secondaryfireflh"].split(",")[2])
+    speed = float(launch_keys.get("coldlaunchspeed", "0"))
+    frames = float(launch_keys.get("coldlaunchframes", "0"))
+    require(speed > 0 and frames > 0, "cold launch needs positive speed and frames")
+    model_size = float(launch_keys["modelsize"])
+    require(abs(model_size - MISSILE_MODEL_SIZE_LEPTONS) <= 0.001,
+            "missile ModelSize must be %d" % MISSILE_MODEL_SIZE_LEPTONS)
+    body = missile_bounds["body"]
+    length = body["size"][2]
+    require(abs(length - MISSILE_BODY_LENGTH_M) <= 0.05, "missile body length changed")
+    scale = model_size / length
+    # The missile model's origin sits inside the body: its nozzle is the
+    # negative-Z end, `rear` leptons behind the projectile coordinate.
+    rear = max(0.0, -body["min"][2]) * scale
+    require(hatch_z - rear < 0.0,
+            "missile nozzle starts %.1f leptons above the waterline; it should hide in the hull" % (
+                hatch_z - rear))
+    # Origin must rise `rear` leptons from the hatch so the nozzle clears it.
+    clear_ticks = int(rear / speed) + (1 if rear % speed else 0)
+    require(0 < clear_ticks <= frames,
+            "missile nozzle clears the hatch after %d ticks, outside ColdLaunchFrames=%d" % (
+                clear_ticks, int(frames)))
+    rise = speed * frames
+    leptons_per_m = MODEL_SIZE_LEPTONS / HULL_LENGTH_M
+    return {
+        "hatch_z": hatch_z,
+        "speed": speed,
+        "frames": frames,
+        "rear_leptons": round(rear, 2),
+        "clear_ticks": clear_ticks,
+        "rise_leptons": rise,
+        "rise_m": round(rise / leptons_per_m, 1),
+    }
+
+
+def validate_fx_dir(folder):
+    for name in FX_FILES:
+        path = os.path.join(folder, name)
+        require(os.path.isfile(path) and not os.path.islink(path), "missing effect file %s" % name)
+    flash = apng_effect_checks(
+        os.path.join(folder, "T055VLSFlash.png"), VLS_FLASH_PICTURE,
+        VLS_FLASH_FRAMES, min_pixels=800, min_alpha=120, label="T055VLSFlash.png")
+    smoke = apng_effect_checks(
+        os.path.join(folder, "T055VLSSmoke.png"), VLS_SMOKE_PICTURE,
+        VLS_SMOKE_FRAMES, min_pixels=100, min_alpha=120, label="T055VLSSmoke.png")
+    return {"T055VLSFlash.png": flash, "T055VLSSmoke.png": smoke}
 
 
 # ---------------------------------------------------------------------------
@@ -861,7 +1064,8 @@ def validate_art_dir(folder):
     glb = glb_checks(os.path.join(folder, "T055.glb"))
     mask = check_mask(os.path.join(folder, "T055.mask.png"))
     cameo = check_cameo(os.path.join(folder, "T055ICON.png"))
-    return glb, mask, cameo
+    fx = validate_fx_dir(folder)
+    return glb, mask, cameo, fx
 
 
 def file_sha256(path):
@@ -870,11 +1074,12 @@ def file_sha256(path):
 
 def validate_mod(folder, compare=None):
     if compare:
-        glb, mask, cameo = validate_art_dir(folder)
+        glb, mask, cameo, fx = validate_art_dir(folder)
         print("GLB: %s" % json.dumps(glb, sort_keys=True))
         print("mask: %s" % json.dumps(mask, sort_keys=True))
         print("cameo: %s" % json.dumps(cameo, sort_keys=True))
-        for name in ART_FILES:
+        print("fx: %s" % json.dumps(fx, sort_keys=True))
+        for name in ART_FILES + FX_FILES:
             a = file_sha256(os.path.join(folder, name))
             b = file_sha256(os.path.join(compare, name))
             print("sha256 %s %s %s" % (name, a, "MATCH" if a == b else "DIFFERENT from %s" % b))
@@ -889,16 +1094,25 @@ def validate_mod(folder, compare=None):
     art, unit = validate_ini(folder)
     bounds = glb_bounds(os.path.join(folder, "T055.glb"))
     validate_scaling(art, unit, bounds)
-    glb, mask, cameo = validate_art_dir(folder)
+    glb, mask, cameo, fx = validate_art_dir(folder)
     missile = missile_glb_checks(os.path.join(folder, "T055VLSMissile.glb"))
     missile_mask = missile_mask_checks(os.path.join(folder, "T055VLSMissile.mask.png"))
-    print("INI: [T055] and weapon/projectile/warhead sections resolve")
-    print("scaling: ModelSize=820 TurretOffset=164 FLH=36,0,61 / -19,0,53 consistent with 180.0 m body")
+    graphics, _ = ini_sections(os.path.join(folder, "t055-graphics.ini"))
+    missile_art = graphics["t055vlsart"]
+    projectile_section = ini_sections(os.path.join(folder, "t055-data.ini"))[0]["t055vlsmissile"]["keys"]
+    launch_art = dict(missile_art["keys"])
+    launch_art.update({k: v for k, v in projectile_section.items()
+                       if k in ("coldlaunchspeed", "coldlaunchframes")})
+    launch = validate_launch_geometry(art, launch_art, glb_bounds(os.path.join(folder, "T055VLSMissile.glb")))
+    print("INI: [T055], weapon/projectile/warhead and custom [Animations] sections resolve")
+    print("scaling: ModelSize=820 TurretOffset=164 FLH=36,0,61 / 98,17,54 consistent with 180.0 m body")
     print("GLB: %s" % json.dumps(glb, sort_keys=True))
     print("mask: %s" % json.dumps(mask, sort_keys=True))
     print("cameo: %s" % json.dumps(cameo, sort_keys=True))
     print("missile GLB: %s" % json.dumps(missile, sort_keys=True))
     print("missile mask: %s" % json.dumps(missile_mask, sort_keys=True))
+    print("fx: %s" % json.dumps(fx, sort_keys=True))
+    print("launch: %s" % json.dumps(launch, sort_keys=True))
     for name in RUNTIME_FILES:
         path = os.path.join(folder, name)
         print("  %-20s %8d bytes  sha256 %s" % (name, os.path.getsize(path), file_sha256(path)[:16]))

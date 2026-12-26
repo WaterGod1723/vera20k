@@ -273,8 +273,9 @@ fn hlift_mod_smoke_listing() {
             .as_deref()
             .is_some_and(|about| about.contains("16 infantry")
                 && about.contains("Size 6")
-                && about.contains("Battle Lab")),
-        "mod.ini has the 16-cargo/Size 6 Battle Lab About line"
+                && about.contains("Battle Lab")
+                && about.contains("slung visibly beneath the hull")),
+        "mod.ini has the 16-cargo/Size 6 Battle Lab and slung-vehicle About line"
     );
     assert_eq!(definition.title("HLIFT"), "Heavy Lift Helicopter 1.0");
     assert!(definition.declares_loading());
@@ -858,6 +859,18 @@ fn hlift_mod_smoke_spawn_capacity_and_art() {
     assert_eq!(entry.turret_offset, [0, 0, 0], "no TurretOffset");
     assert_eq!(entry.effective_turret_offset(false), [0, 0, 0]);
     assert_eq!(entry.cameo_picture.as_deref(), Some("HLIFTICON.png"));
+    assert_eq!(
+        entry.sling_cargo,
+        crate::rules::art_data::SlingCargoArt {
+            enabled: true,
+            offset: [-230, 0, -200],
+            spacing: [230, 170],
+            columns: 2,
+            max: 5,
+            ropes: true,
+        },
+        "vehicles sling visibly beneath the hull with cables"
+    );
 
     let rules = fixture_rules(true);
     assert!(rules.object("HLIFT").is_some());

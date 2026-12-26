@@ -130,6 +130,9 @@ pub(super) fn update_as_firing_anim(
         interner.object_type(owner.type_ref(), rules).map(|obj| {
             let mut source =
                 FireSource::of_entity(owner, row.body_facing(), row.attack_target().target());
+            source.hull_space = interner.weapon_type(tracking.weapon, rules).is_some_and(
+                |weapon| crate::sim::combat::fire_coord::weapon_uses_hull_space(rules, weapon),
+            );
             if owner.category() == EntityCategory::Structure && is_occupied(owner, obj) {
                 // `BuildingClass::GetFLH` (`0x00453840`) reads the live
                 // firing port (`+0x69C`) on the occupied arm.

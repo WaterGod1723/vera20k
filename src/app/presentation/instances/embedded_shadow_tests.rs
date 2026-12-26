@@ -318,6 +318,7 @@ fn stock_turreted_shp_pieces(carrier: Option<[f32; 2]>) -> Vec<ObjectPieceInstan
     stock_turreted_shp_pieces_lit(
         carrier.map(|carrier| (carrier, None)),
         &crate::map::lighting::CellLightGrid::new(),
+        false,
     )
 }
 
@@ -327,6 +328,7 @@ fn stock_turreted_shp_pieces(carrier: Option<[f32; 2]>) -> Vec<ObjectPieceInstan
 fn stock_turreted_shp_pieces_lit(
     carried: Option<([f32; 2], Option<crate::sim::components::DriveCoord>)>,
     lighting: &crate::map::lighting::CellLightGrid,
+    sling: bool,
 ) -> Vec<ObjectPieceInstance> {
     use crate::app::presentation::frame::PresentationFrame;
     use crate::rules::ini_parser::IniFile;
@@ -427,13 +429,15 @@ fn stock_turreted_shp_pieces_lit(
     let order = frame.display_order();
     if let Some((carrier, light_at)) = carried {
         let mut cargo = record.clone();
-        cargo.on_carryall = true;
+        cargo.on_carryall = !sling;
         let mut pieces = Vec::new();
         shp_visitor(&input, order)(
             &mut Default::default(),
             ShpDraw::Carried {
                 carrier,
                 light_at,
+                facing: sling.then_some(0x4000),
+                sling,
                 pieces: &mut pieces,
             },
             &cargo,
@@ -491,6 +495,22 @@ fn a_turreted_shp_units_body_and_turret_share_the_composite() {
 /// (`0x0073CF16`), and the turreted branch raises its shadow back to that
 /// point (`0x0073C753`).
 #[test]
+fn a_slung_shp_cargo_draws_no_shadow_at_its_slot_point() {
+    let pieces = stock_turreted_shp_pieces_lit(
+        Some(([500.0, 200.0], None)),
+        &crate::map::lighting::CellLightGrid::new(),
+        true,
+    );
+    let targets: Vec<_> = pieces.iter().map(|piece| piece.target).collect();
+    assert_eq!(
+        targets,
+        [ObjectTexture::ShpPage(0), ObjectTexture::ShpPage(0)],
+        "slung cargo draws body and turret, no lifted shadow"
+    );
+    assert_eq!(pieces[0].instance.position, [500.0, 200.0]);
+}
+
+#[test]
 fn a_carried_shp_unit_hangs_below_its_carryall_with_its_shadow_at_it() {
     let carrier = [500.0, 200.0];
     let pieces = stock_turreted_shp_pieces(Some(carrier));
@@ -517,7 +537,7 @@ fn a_carried_shp_unit_is_lit_where_its_carryall_is_drawn() {
         grid
     };
     let body_tint = |light_at: Option<DriveCoord>, lighting: &CellLightGrid| {
-        stock_turreted_shp_pieces_lit(Some(([500.0, 200.0], light_at)), lighting)[1]
+        stock_turreted_shp_pieces_lit(Some(([500.0, 200.0], light_at)), lighting, false)[1]
             .instance
             .tint
     };
