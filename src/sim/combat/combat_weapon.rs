@@ -420,6 +420,61 @@ impl TargetFacts<'_> {
         }
     }
 
+    /// Whether a VERA-only `SecondaryTargets=` token matches these facts.
+    /// `Terrain` carries no land type in `TargetFacts`; terrain objects are
+    /// treated as land (`land`/`cells`/`all`) and never water.
+    fn matches_secondary_target(&self, token: crate::rules::secondary_targets::SecondaryTargetMask) -> bool {
+        use crate::rules::secondary_targets::SecondaryTargetMask as Mask;
+        if token.is_empty() {
+            return false;
+        }
+        if token.contains(Mask::ALL) {
+            return true;
+        }
+        match *self {
+            TargetFacts::Cell {
+                land_type,
+                bridge_flag: _,
+                tile_in_water_set: _,
+                webbable: _,
+            } => {
+                let water = land_type == LandType::Water.as_index()
+                    || land_type == LandType::Beach.as_index();
+                token.contains(Mask::CELLS)
+                    || (token.contains(Mask::LAND) && !water)
+                    || (token.contains(Mask::WATER) && water)
+            }
+            TargetFacts::Terrain => {
+                token.contains(Mask::CELLS) || token.contains(Mask::LAND)
+            }
+            TargetFacts::Techno {
+                obj,
+                kind,
+                cell_land_type,
+                submerged,
+                ..
+            } => {
+                let cell_is_water = cell_land_type == LandType::Water.as_index()
+                    || cell_land_type == LandType::Beach.as_index();
+                if token.contains(Mask::SUBMERGED) && (submerged || obj.underwater) {
+                    return true;
+                }
+                match kind {
+                    TechnoKind::Infantry => token.contains(Mask::INFANTRY),
+                    TechnoKind::Aircraft => token.contains(Mask::AIRCRAFT),
+                    TechnoKind::Building => token.contains(Mask::BUILDINGS),
+                    TechnoKind::Unit => {
+                        let naval = !obj.underwater && (obj.naval || cell_is_water);
+                        let vehicles =
+                            !obj.underwater && !obj.naval && !cell_is_water;
+                        (token.contains(Mask::NAVAL) && naval)
+                            || (token.contains(Mask::VEHICLES) && vehicles)
+                    }
+                }
+            }
+        }
+    }
+
     /// Firestorm 2.0's webbable target (`0x0062A083..0x0062A137`); a Terrain
     /// object is not one.
     fn webbable(&self) -> bool {
@@ -1236,6 +1291,12 @@ fn techno_what_weapon_should_i_use<'r>(
     if secondary_webs || webs(primary_warhead) {
         return i32::from(target.webbable() == secondary_webs);
     }
+    // VERA-only `SecondaryTargets=` for Cell/Terrain targets: after the stock
+    // cell/webby arms and before the Techno-only Q gate. Techno targets wait
+    // until after the zero-Verses fallback below.
+    if techno.is_none() && target.matches_secondary_target(obj.secondary_targets) {
+        return 1;
+    }
     // Q @ 0x006F36DB.
     let Some(TargetFacts::Techno {
         flight,
@@ -1252,6 +1313,11 @@ fn techno_what_weapon_should_i_use<'r>(
         return 0;
     }
     if verses_is_zero(primary_warhead, armor(primary_warhead)) {
+        return 1;
+    }
+    // VERA-only `SecondaryTargets=` for Techno targets: after the stock
+    // zero-Verses fallback and before the naval/land/AA arms below.
+    if target.matches_secondary_target(obj.secondary_targets) {
         return 1;
     }
     // T @ 0x006F3754: a target on water (and not high-flying, not on a
@@ -2590,5 +2656,182 @@ mod tests {
         assert_eq!(select(&Terrain(None), Some(&tree)), None);
         assert_eq!(select(&Terrain(Some(99)), None), Some(0));
         assert_eq!(select(&Terrain(Some(99)), Some(&tree)), Some(1));
+    }
+
+    #[test]
+    fn secondary_targets_selector_classes_cells_and_stock_default() {
+        let make = |mask: &str| {
+            let text = format!(
+                "[VehicleTypes]\n0=SHIP\n1=TANK\n[InfantryTypes]\n0=FOOT\n\
+                 [AircraftTypes]\n0=AIR\n[BuildingTypes]\n0=BLDG\n\
+                 [SHIP]\nStrength=100\nPrimary=GUN\nSecondary=VLS\nSecondaryTargets={mask}\n\
+                 [TANK]\nStrength=100\nPrimary=GUN\n\
+                 [FOOT]\nStrength=100\nPrimary=GUN\n\
+                 [AIR]\nStrength=100\nArcing=no\n\
+                 [BLDG]\nStrength=100\n\
+                 [GUN]\nDamage=10\nRange=5\nWarhead=GWH\nProjectile=GP\n\
+                 [VLS]\nDamage=10\nRange=5\nWarhead=VWH\nProjectile=VP\n\
+                 [GP]\nAG=yes\nAA=no\n[VP]\nAG=yes\nAA=yes\n\
+                 [GWH]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n\
+                 [VWH]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n"
+            );
+            RuleSet::from_ini(&IniFile::from_str(&text)).unwrap()
+        };
+        let select = |rules: &RuleSet, target: &TargetFacts<'_>| {
+            let ship = rules.object("SHIP").unwrap();
+            what_weapon_should_i_use(rules, ship, &facts(TechnoKind::Unit), Some(target), |index| {
+                rules.weapon(weapon_for_index(ship, 0, index)?.weapon_id?)
+            })
+        };
+        fn damaged<'a>(
+            obj: &'a ObjectType,
+            kind: TechnoKind,
+            land: LandType,
+            submerged: bool,
+        ) -> TargetFacts<'a> {
+            TargetFacts::Techno {
+                obj,
+                kind,
+                flight: TargetFlight::Supplied { high: false },
+                on_bridge: false,
+                cell_land_type: land.as_index(),
+                submerged,
+                is_ally: false,
+                webbable: false,
+            }
+        }
+        let cell = |land: LandType| TargetFacts::Cell {
+            land_type: land.as_index(),
+            tile_in_water_set: false,
+            bridge_flag: false,
+            webbable: false,
+        };
+
+        let stock = make("");
+        let ship = stock.object("SHIP").unwrap();
+        let tank = stock.object("TANK").unwrap();
+        let foot = stock.object("FOOT").unwrap();
+        let air = stock.object("AIR").unwrap();
+        let bldg = stock.object("BLDG").unwrap();
+        assert!(ship.secondary_targets.is_empty());
+        let ship_water = damaged(ship, TechnoKind::Unit, LandType::Water, false);
+        let tank_land = damaged(tank, TechnoKind::Unit, LandType::Clear, false);
+        let foot_land = damaged(foot, TechnoKind::Infantry, LandType::Clear, false);
+        let air_high = TargetFacts::Techno {
+            obj: air,
+            kind: TechnoKind::Aircraft,
+            flight: TargetFlight::Supplied { high: true },
+            on_bridge: false,
+            cell_land_type: LandType::Clear.as_index(),
+            submerged: false,
+            is_ally: false,
+            webbable: false,
+        };
+        let sub = damaged(tank, TechnoKind::Unit, LandType::Water, true);
+        let building = damaged(bldg, TechnoKind::Building, LandType::Clear, false);
+        // Empty mask keeps stock behavior: only the stock AA arm picks slot 1.
+        assert_eq!(select(&stock, &ship_water), 0);
+        assert_eq!(select(&stock, &tank_land), 0);
+        assert_eq!(select(&stock, &foot_land), 0);
+        assert_eq!(select(&stock, &air_high), 1);
+        assert_eq!(select(&stock, &sub), 0);
+        assert_eq!(select(&stock, &building), 0);
+        assert_eq!(select(&stock, &cell(LandType::Clear)), 0);
+        assert_eq!(select(&stock, &TargetFacts::Terrain), 0);
+
+        let masked = make("naval,submerged,aircraft,vehicles,buildings");
+        let ship = masked.object("SHIP").unwrap();
+        let tank = masked.object("TANK").unwrap();
+        let foot = masked.object("FOOT").unwrap();
+        let air = masked.object("AIR").unwrap();
+        let bldg = masked.object("BLDG").unwrap();
+        assert_eq!(select(&masked, &damaged(ship, TechnoKind::Unit, LandType::Water, false)), 1);
+        assert_eq!(select(&masked, &damaged(tank, TechnoKind::Unit, LandType::Clear, false)), 1);
+        assert_eq!(select(&masked, &damaged(bldg, TechnoKind::Building, LandType::Clear, false)), 1);
+        let high_air = TargetFacts::Techno {
+            obj: air,
+            kind: TechnoKind::Aircraft,
+            flight: TargetFlight::Supplied { high: true },
+            on_bridge: false,
+            cell_land_type: LandType::Clear.as_index(),
+            submerged: false,
+            is_ally: false,
+            webbable: false,
+        };
+        assert_eq!(select(&masked, &high_air), 1);
+        assert_eq!(select(&masked, &damaged(tank, TechnoKind::Unit, LandType::Water, true)), 1);
+        assert_eq!(
+            select(&masked, &damaged(foot, TechnoKind::Infantry, LandType::Clear, false)),
+            0,
+            "infantry stays on the primary"
+        );
+        assert_eq!(select(&masked, &cell(LandType::Clear)), 0, "cell not listed");
+
+        let land = make("land");
+        assert_eq!(select(&land, &cell(LandType::Clear)), 1);
+        assert_eq!(select(&land, &cell(LandType::Water)), 0);
+        assert_eq!(select(&land, &cell(LandType::Beach)), 0);
+        assert_eq!(select(&land, &TargetFacts::Terrain), 1);
+
+        let water = make("water");
+        assert_eq!(select(&water, &cell(LandType::Clear)), 0);
+        assert_eq!(select(&water, &cell(LandType::Water)), 1);
+        assert_eq!(select(&water, &cell(LandType::Beach)), 1);
+        assert_eq!(select(&water, &TargetFacts::Terrain), 0);
+
+        let cells = make("cells");
+        assert_eq!(select(&cells, &cell(LandType::Water)), 1);
+        assert_eq!(select(&cells, &cell(LandType::Clear)), 1);
+        assert_eq!(select(&cells, &TargetFacts::Terrain), 1);
+
+        let all = make("all");
+        let foot = all.object("FOOT").unwrap();
+        assert_eq!(select(&all, &cell(LandType::Water)), 1);
+        assert_eq!(select(&all, &TargetFacts::Terrain), 1);
+        assert_eq!(select(&all, &damaged(foot, TechnoKind::Infantry, LandType::Clear, false)), 1);
+        assert_eq!(select(&all, &damaged(ship, TechnoKind::Unit, LandType::Water, false)), 1);
+    }
+
+    #[test]
+    fn secondary_targets_keeps_zero_verses_fallback_priority() {
+        let text = "[VehicleTypes]\n0=SHIP\n1=TANK\n\
+             [SHIP]\nStrength=100\nPrimary=GUN\nSecondary=VLS\nSecondaryTargets=all\n\
+             [TANK]\nStrength=100\nArmor=heavy\n\
+             [GUN]\nDamage=10\nRange=5\nWarhead=GWH\nProjectile=GP\n\
+             [VLS]\nDamage=10\nRange=5\nWarhead=VWH\nProjectile=VP\n\
+             [GP]\nAG=yes\n[VP]\nAG=yes\n\
+             [GWH]\nVerses=100%,100%,100%,100%,100%,0%,100%,100%,100%,100%,100%\n\
+             [VWH]\nVerses=100%,100%,100%,100%,100%,0%,100%,100%,100%,100%,100%\n";
+        let rules = RuleSet::from_ini(&IniFile::from_str(text)).unwrap();
+        let tank = rules.object("TANK").unwrap();
+        let target = TargetFacts::Techno {
+            obj: tank,
+            kind: TechnoKind::Unit,
+            flight: TargetFlight::Supplied { high: false },
+            on_bridge: false,
+            cell_land_type: LandType::Clear.as_index(),
+            submerged: false,
+            is_ally: false,
+            webbable: false,
+        };
+        let select = |rules: &RuleSet| {
+            let ship = rules.object("SHIP").unwrap();
+            what_weapon_should_i_use(rules, ship, &facts(TechnoKind::Unit), Some(&target), |index| {
+                rules.weapon(weapon_for_index(ship, 0, index)?.weapon_id?)
+            })
+        };
+        // Heavy (index 4) has zero Verses on both warheads: stock R wins over
+        // SecondaryTargets=all and answers slot 0.
+        assert_eq!(select(&rules), 0);
+
+        // With only the primary zero, stock S answers slot 1 even without a mask.
+        let primary_zero = RuleSet::from_ini(&IniFile::from_str(
+            &text.replace("SecondaryTargets=all\n", "").replace(
+                "[VWH]\nVerses=100%,100%,100%,100%,100%,0%",
+                "[VWH]\nVerses=100%,100%,100%,100%,100%,100%",
+            ),
+        ))
+        .unwrap();
+        assert_eq!(select(&primary_zero), 1);
     }
 }

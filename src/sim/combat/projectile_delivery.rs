@@ -188,6 +188,20 @@ pub(super) fn classify_projectile_type(
             acceleration: projectile.acceleration,
             closing_frames: 0,
             closing_accumulator_bits: 0,
+            cold_launch_frames_remaining: if projectile.cold_launch && projectile.rot > 0 {
+                crate::rules::projectile_type::normalize_cold_launch_frames(
+                    projectile.cold_launch_frames,
+                )
+            } else {
+                0
+            },
+            cold_launch_speed: if projectile.cold_launch && projectile.rot > 0 {
+                crate::rules::projectile_type::normalize_cold_launch_speed(
+                    projectile.cold_launch_speed,
+                )
+            } else {
+                0
+            },
         }),
     }
 }
@@ -327,6 +341,21 @@ impl ProjectileDelivery {
             max_speed: bullet.max_speed,
             ..guidance
         });
+        // VERA-only cold launch: the ejection phase ignores the weapon's
+        // launch direction and speed, starting straight up at the cold-launch
+        // speed. Stock deliveries keep their launch vector untouched.
+        let (velocity, speed_leptons_per_frame) = match guidance {
+            Some(guidance)
+                if guidance.cold_launch_frames_remaining > 0 && guidance.cold_launch_speed > 0 =>
+            {
+                let speed = guidance.cold_launch_speed.clamp(1, i32::from(u16::MAX));
+                (
+                    crate::sim::projectile::ProjectileVelocity::new(0, 0, speed),
+                    speed.clamp(0, i32::from(u16::MAX)) as u16,
+                )
+            }
+            _ => (bullet.velocity, bullet.speed),
+        };
         ProjectileSpawn {
             native_unique_id: bullet.native_unique_id,
             line_trail: projectile_type.and_then(|kind| {
@@ -341,8 +370,8 @@ impl ProjectileDelivery {
             target: bullet.target,
             initial_target_position: bullet.target_position,
             payload: bullet.payload,
-            speed_leptons_per_frame: bullet.speed,
-            velocity: bullet.velocity,
+            speed_leptons_per_frame,
+            velocity,
             trajectory: match self.vertical {
                 Some(detonation_altitude) => ProjectileTrajectory::Vertical {
                     detonation_altitude,

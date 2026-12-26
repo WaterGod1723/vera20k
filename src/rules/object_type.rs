@@ -2883,6 +2883,11 @@ pub struct ObjectType {
     /// instruction itself was not located).
     pub weapon_count: i32,
 
+    /// VERA-only `SecondaryTargets=` (docs/en/secondary-targets-cold-launch.md):
+    /// extra target classes for which slot 1 is chosen after all stock weapon
+    /// selection arms. Empty keeps stock behavior.
+    pub secondary_targets: crate::rules::secondary_targets::SecondaryTargetMask,
+
     /// `NavalTargeting=` (`TechnoTypeClass+0x600`, ReadINI `0x007121CB`,
     /// ctor default 0 @ `0x00711024`). Consumed by
     /// `TechnoClass::SelectNavalTargetingWeapon @ 0x006F3820`.

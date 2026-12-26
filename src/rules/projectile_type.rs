@@ -38,6 +38,36 @@ pub const SHRAPNEL_COUNT_LIMIT: i32 = 256;
 /// most 9.
 pub const CLUSTER_LIMIT: i32 = 256;
 
+/// VERA-only cold-launch defaults and bounds (`ColdLaunch*=`). A non-positive
+/// speed falls back to [`COLD_LAUNCH_SPEED_DEFAULT`]; larger speeds clamp to
+/// [`COLD_LAUNCH_SPEED_MAX`]; frames clamp to `0..=COLD_LAUNCH_FRAMES_MAX`.
+pub const COLD_LAUNCH_SPEED_DEFAULT: i32 = 32;
+pub const COLD_LAUNCH_SPEED_MAX: i32 = 255;
+pub const COLD_LAUNCH_FRAMES_DEFAULT: i32 = 12;
+pub const COLD_LAUNCH_FRAMES_MAX: i32 = 300;
+
+/// Normalize an authored `ColdLaunchSpeed=`.
+pub const fn normalize_cold_launch_speed(value: i32) -> i32 {
+    if value <= 0 {
+        COLD_LAUNCH_SPEED_DEFAULT
+    } else if value > COLD_LAUNCH_SPEED_MAX {
+        COLD_LAUNCH_SPEED_MAX
+    } else {
+        value
+    }
+}
+
+/// Normalize an authored `ColdLaunchFrames=`.
+pub const fn normalize_cold_launch_frames(value: i32) -> i32 {
+    if value < 0 {
+        0
+    } else if value > COLD_LAUNCH_FRAMES_MAX {
+        COLD_LAUNCH_FRAMES_MAX
+    } else {
+        value
+    }
+}
+
 /// A projectile definition parsed from a rules.ini section.
 ///
 /// Projectiles define how a weapon's shot travels and what it can target.
@@ -127,6 +157,16 @@ pub struct ProjectileType {
     pub scalable: bool,
     /// Launches vertically before turning toward target. (+0x2C0)
     pub vertical: bool,
+    /// VERA-only `ColdLaunch=`: a guided projectile (`ROT > 0`) ejects
+    /// vertically with no steering or ignition for `ColdLaunchFrames` frames,
+    /// then homes normally. Inert for `ROT <= 0`.
+    pub cold_launch: bool,
+    /// VERA-only `ColdLaunchSpeed=`: vertical ejection speed in leptons per
+    /// frame, normalized by [`normalize_cold_launch_speed`].
+    pub cold_launch_speed: i32,
+    /// VERA-only `ColdLaunchFrames=`: vertical ejection frames, normalized by
+    /// [`normalize_cold_launch_frames`]; zero skips the ejection phase.
+    pub cold_launch_frames: i32,
     /// ART Flat (+0x2F7), retained by the per-pass native rules processor.
     /// BulletClass::GetLayer 0x00468B90 selects Surface when true, Air otherwise.
     pub flat: bool,
@@ -538,6 +578,15 @@ impl ProjectileType {
             firers_palette: section.read_bool("FirersPalette", false),
             scalable: section.read_bool("Scalable", false),
             vertical: section.read_bool("Vertical", false),
+            cold_launch: section.read_bool("ColdLaunch", false),
+            cold_launch_speed: normalize_cold_launch_speed(section.read_int(
+                "ColdLaunchSpeed",
+                COLD_LAUNCH_SPEED_DEFAULT,
+            )),
+            cold_launch_frames: normalize_cold_launch_frames(section.read_int(
+                "ColdLaunchFrames",
+                COLD_LAUNCH_FRAMES_DEFAULT,
+            )),
             flat: false,
             // Integer fields
             cluster: section.read_int("Cluster", 1).min(CLUSTER_LIMIT),
@@ -776,6 +825,9 @@ mod tests {
         assert!(!proj.firers_palette);
         assert!(!proj.scalable);
         assert!(!proj.vertical);
+        assert!(!proj.cold_launch);
+        assert_eq!(proj.cold_launch_speed, COLD_LAUNCH_SPEED_DEFAULT);
+        assert_eq!(proj.cold_launch_frames, COLD_LAUNCH_FRAMES_DEFAULT);
         assert!(!proj.flat);
         // Int fields with verified non-zero constructor defaults.
         assert_eq!(proj.cluster, 1);
@@ -795,6 +847,41 @@ mod tests {
         // String fields default to None
         assert!(proj.shrapnel_weapon.is_none());
         assert!(proj.trailer.is_none());
+    }
+
+    #[test]
+    fn cold_launch_fields_parse_normalize_and_keep_defaults() {
+        let ini = IniFile::from_str(
+            "[Default]\nImage=DEFAULT\n\
+             [On]\nColdLaunch=yes\nColdLaunchSpeed=32\nColdLaunchFrames=12\n\
+             [ZeroSpeed]\nColdLaunch=yes\nColdLaunchSpeed=0\nColdLaunchFrames=-5\n\
+             [Huge]\nColdLaunch=yes\nColdLaunchSpeed=100000\nColdLaunchFrames=100000\n\
+             [NoRot]\nColdLaunch=yes\nColdLaunchSpeed=40\nColdLaunchFrames=8\nROT=0\n",
+        );
+        let read = |name: &str| {
+            ProjectileType::from_ini_section(name, ini.section(name).unwrap(), None)
+        };
+        let default = read("Default");
+        assert!(!default.cold_launch);
+        assert_eq!(default.cold_launch_speed, COLD_LAUNCH_SPEED_DEFAULT);
+        assert_eq!(default.cold_launch_frames, COLD_LAUNCH_FRAMES_DEFAULT);
+
+        let on = read("On");
+        assert!(on.cold_launch);
+        assert_eq!(on.cold_launch_speed, 32);
+        assert_eq!(on.cold_launch_frames, 12);
+
+        let zero_speed = read("ZeroSpeed");
+        assert_eq!(zero_speed.cold_launch_speed, COLD_LAUNCH_SPEED_DEFAULT);
+        assert_eq!(zero_speed.cold_launch_frames, 0);
+
+        let huge = read("Huge");
+        assert_eq!(huge.cold_launch_speed, COLD_LAUNCH_SPEED_MAX);
+        assert_eq!(huge.cold_launch_frames, COLD_LAUNCH_FRAMES_MAX);
+
+        let no_rot = read("NoRot");
+        assert!(no_rot.cold_launch, "the authored flag is retained");
+        assert_eq!(no_rot.rot, 0, "ROT <= 0 makes cold launch inert");
     }
 
     #[test]

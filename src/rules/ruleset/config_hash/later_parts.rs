@@ -77,6 +77,17 @@ pub(in crate::rules) const LATER_PARTS: &[DigestPart] = &[
         ],
         fold: fold_dropship_loadout,
     },
+    DigestPart {
+        tag: "vera-secondary-targets-cold-launch-v1",
+        under: 0xB484_C983,
+        keys: &[
+            "SecondaryTargets",
+            "ColdLaunch",
+            "ColdLaunchSpeed",
+            "ColdLaunchFrames",
+        ],
+        fold: fold_secondary_targets_and_cold_launch,
+    },
 ];
 
 /// How many hits one radiation site may land on a building in one pass: the
@@ -114,6 +125,46 @@ fn fold_dropship_loadout(rules: &RuleSet, hasher: &mut PartHasher<'_>) {
     );
     if phase != unset {
         phase.hash(hasher);
+    }
+}
+
+/// VERA-only `SecondaryTargets=` masks and projectile cold-launch fields.
+/// Defaults fold nothing, so stock rules keep their previous digest.
+fn fold_secondary_targets_and_cold_launch(rules: &RuleSet, hasher: &mut PartHasher<'_>) {
+    use crate::rules::projectile_type::{
+        COLD_LAUNCH_FRAMES_DEFAULT, COLD_LAUNCH_SPEED_DEFAULT,
+    };
+    let targets: std::collections::BTreeMap<_, _> = rules
+        .object_list
+        .iter()
+        .filter(|object| !object.secondary_targets.is_empty())
+        .map(|object| {
+            (
+                (object.category, object.id.to_ascii_uppercase()),
+                object.secondary_targets.bits(),
+            )
+        })
+        .collect();
+    let projectiles: std::collections::BTreeMap<String, (bool, i32, i32)> = rules
+        .projectile_entries()
+        .filter(|(_, projectile)| {
+            projectile.cold_launch
+                || projectile.cold_launch_speed != COLD_LAUNCH_SPEED_DEFAULT
+                || projectile.cold_launch_frames != COLD_LAUNCH_FRAMES_DEFAULT
+        })
+        .map(|(id, projectile)| {
+            (
+                id.to_ascii_uppercase(),
+                (
+                    projectile.cold_launch,
+                    projectile.cold_launch_speed,
+                    projectile.cold_launch_frames,
+                ),
+            )
+        })
+        .collect();
+    if !targets.is_empty() || !projectiles.is_empty() {
+        (targets, projectiles).hash(hasher);
     }
 }
 

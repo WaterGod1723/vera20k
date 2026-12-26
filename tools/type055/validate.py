@@ -530,6 +530,7 @@ EXPECTED_T055 = {
     "EliteSecondary": "T055VLSE",
     "NavalTargeting": "1",
     "LandTargeting": "0",
+    "SecondaryTargets": "naval,submerged,aircraft,vehicles,buildings",
     "PrimaryFireFLH": "36,0,61",
     "SecondaryFireFLH": "-19,0,53",
     "Trainable": "yes",
@@ -558,6 +559,7 @@ EXPECTED_WEAPONS = {
 EXPECTED_PROJECTILES = {
     "T055Shell": {"Image": "120MM", "Arcing": "no", "AA": "no", "AG": "yes", "Shadow": "no", "Inviso": "no"},
     "T055VLSMissile": {"Image": "DRAGON", "AA": "yes", "AG": "yes", "Arm": "2", "Proximity": "no", "ROT": "60",
+                       "ColdLaunch": "yes", "ColdLaunchSpeed": "32", "ColdLaunchFrames": "12",
                        "Ranged": "yes", "Shadow": "no", "SubjectToCliffs": "no", "SubjectToElevation": "no",
                        "SubjectToWalls": "no"},
 }
@@ -570,11 +572,11 @@ EXPECTED_WARHEADS = {
 EXPECTED_STRINGS = {
     "strings.ini": {
         "NAME:T055": "Type 055 Destroyer",
-        "STT:T055": "Large guided-missile destroyer. 130 mm main gun engages ships and shore targets; dual-role VLS battery engages aircraft and submarines.",
+        "STT:T055": "Large guided-missile destroyer. 130 mm main gun engages surface and shore targets; cold-launched VLS battery strikes surface ships, land targets, aircraft and submarines.",
     },
     "strings.zh-CN.ini": {
         "NAME:T055": "055型驱逐舰",
-        "STT:T055": "大型多用途导弹驱逐舰。130毫米主炮打击水面与岸上目标，通用垂直发射系统拦截飞机并猎杀潜艇。",
+        "STT:T055": "大型多用途导弹驱逐舰。130毫米主炮打击水面与岸上目标；冷发射垂直发射系统攻击水面舰艇、陆上目标、飞机与潜艇。",
     },
 }
 EXPECTED_GRAPHICS = {

@@ -384,6 +384,7 @@ Key things VERA20k adds for rules and AI modders:
   - Per-building superweapons: `SuperWeaponPerBuilding=yes` ([superweapon-limit.md](superweapon-limit.md#rules-keys))
   - Jumpjet landing & facing: `[JumpjetControls] LandNearby=` ([jumpjet-land-nearby.md](jumpjet-land-nearby.md)) and `SmoothFacing=yes` ([jumpjet-smooth-facing.md](jumpjet-smooth-facing.md))
   - Terrain deformation keys (`[CombatDamage] TerrainDeformation=yes`, warhead `Deform*`) ([terrain-deformation.md](terrain-deformation.md))
+  - `SecondaryTargets=` weapon selection and projectile cold launch (`ColdLaunch=`, `ColdLaunchSpeed=`, `ColdLaunchFrames=`) ([secondary-targets-cold-launch.md](secondary-targets-cold-launch.md))
   - Random map extras (`RMGMD.INI [Extras]`: farms, landmarks, fair tech, derelicts, fences, lighting moods) ([random-map-extras.md](random-map-extras.md#for-modders))
 - **Dormant stock & Tiberian Sun mechanics** (off in stock YR; opt-in per mod or map):
   - Dormant `gamemd` keys such as garrison-clearing `Assaulter=yes`, `CanDetonateTimeBomb=`,

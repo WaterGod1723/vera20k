@@ -88,6 +88,43 @@ fn fire_admission_preserves_flat_projectile_layer_through_save_and_retirement() 
 }
 
 #[test]
+fn cold_launch_is_inert_without_guidance_or_with_zero_frames() {
+    for (projectile, guided) in [
+        (
+            "ColdLaunch=yes\nColdLaunchSpeed=32\nColdLaunchFrames=12\nROT=0\n",
+            false,
+        ),
+        (
+            "ColdLaunch=yes\nColdLaunchSpeed=32\nColdLaunchFrames=0\nROT=60\n",
+            true,
+        ),
+    ] {
+        let rules = shooter_rules(
+            projectile,
+            "Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
+        );
+        let mut entities = EntityStore::new();
+        insert_live(&mut entities, make_entity(1, "SHOOTER", 5, 5, 300));
+        insert_live(&mut entities, make_entity(2, "TARGET", 8, 5, 500));
+        let mut interner = test_interner();
+        install_entity_attack_target_for_test(&mut entities, 1, 2);
+        align_attackers_to_targets(&mut entities);
+        let fire = tick(&mut entities, &rules, &mut interner, 0, &mut SimRng::new(1));
+        assert_eq!(fire.projectile_spawns.len(), 1, "{projectile}");
+        let spawn = fire.projectile_spawns[0];
+        assert_eq!(spawn.guidance.is_some(), guided, "{projectile}");
+        if let Some(guidance) = spawn.guidance {
+            assert_eq!(guidance.cold_launch_frames_remaining, 0, "{projectile}");
+        }
+        assert_ne!(
+            spawn.velocity.integer_projection(),
+            ProjectileCoord::new(0, 0, 32),
+            "cold launch must not replace the stock launch vector: {projectile}"
+        );
+    }
+}
+
+#[test]
 fn persistent_projectile_delays_damage_across_save_load_continuation() {
     let rules = persistent_projectile_rules();
     assert!(matches!(

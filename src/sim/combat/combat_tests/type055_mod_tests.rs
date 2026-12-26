@@ -18,6 +18,7 @@ use crate::rules::ini_parser::IniFile;
 use crate::rules::locomotor_type::{LocomotorKind, MovementZone, SpeedType};
 use crate::rules::object_type::{ObjectCategory, ObjectType};
 use crate::rules::ruleset::RuleSet;
+use crate::rules::secondary_targets::SecondaryTargetMask;
 use crate::rules::terrain_rules::LandType;
 use crate::sim::combat::combat_weapon::{
     TargetFacts, TargetFlight, TechnoKind, attacker_facts, select_weapon_against, weapon_for_index,
@@ -47,8 +48,11 @@ PrerequisiteProc=GAREFN\n\
 [BuildingTypes]\n\
 0=GAYARD\n1=GATECH\n2=NAYARD\n3=NATECH\n4=YAYARD\n5=YATECH\n\
 \n\
+[InfantryTypes]\n\
+0=E1\n\
+\n\
 [VehicleTypes]\n\
-0=DEST\n1=TYPH\n\
+0=DEST\n1=TYPH\n2=HTNK\n\
 \n\
 [AircraftTypes]\n\
 0=HORNET\n\
@@ -64,6 +68,8 @@ PrerequisiteProc=GAREFN\n\
 [YATECH]\nStrength=1000\nArmor=wood\n\
 [DEST]\nStrength=600\nArmor=heavy\nSpeed=6\nNaval=yes\nSpeedType=Float\nMovementZone=Water\n\
 [TYPH]\nStrength=600\nArmor=heavy\nSpeed=4\nNaval=yes\nUnderwater=yes\nSpeedType=Float\nMovementZone=Water\n\
+[HTNK]\nStrength=300\nArmor=heavy\nSpeed=6\n\
+[E1]\nStrength=600\nArmor=heavy\nSpeed=4\n\
 [HORNET]\nStrength=200\nArmor=light\nSpeed=14\n\
 [SA]\nVerses=100%,100%,100%,90%,70%,25%,100%,25%,25%,0%,0%\n";
 
@@ -231,6 +237,17 @@ fn type055_mod_smoke_rules() {
     assert_eq!(unit.turret_count, 0, "T055 must leave TurretCount unset");
     assert!(!unit.turret_spins);
     assert_eq!(unit.naval_targeting, 1);
+    assert_eq!(
+        unit.secondary_targets,
+        SecondaryTargetMask::parse("naval,submerged,aircraft,vehicles,buildings")
+    );
+    assert!(unit.secondary_targets.contains(SecondaryTargetMask::NAVAL));
+    assert!(unit.secondary_targets.contains(SecondaryTargetMask::SUBMERGED));
+    assert!(unit.secondary_targets.contains(SecondaryTargetMask::AIRCRAFT));
+    assert!(unit.secondary_targets.contains(SecondaryTargetMask::VEHICLES));
+    assert!(unit.secondary_targets.contains(SecondaryTargetMask::BUILDINGS));
+    assert!(!unit.secondary_targets.contains(SecondaryTargetMask::INFANTRY));
+    assert!(!unit.secondary_targets.contains(SecondaryTargetMask::CELLS));
     assert_eq!(unit.locomotor, LocomotorKind::Ship);
     assert_eq!(unit.speed_type, SpeedType::Float);
     assert_eq!(unit.movement_zone, MovementZone::Water);
@@ -319,6 +336,9 @@ fn type055_mod_smoke_rules() {
     assert_eq!(missile.arm, 2);
     assert!(!missile.proximity);
     assert_eq!(missile.rot, 60);
+    assert!(missile.cold_launch);
+    assert_eq!(missile.cold_launch_speed, 32);
+    assert_eq!(missile.cold_launch_frames, 12);
     assert!(missile.ranged);
     assert!(!missile.shadow);
     assert!(!missile.subject_to_cliffs);
@@ -415,23 +435,34 @@ fn type055_mod_smoke_fires_both_slots() {
     let dest = rules.object("DEST").expect("DEST");
     let hornet = rules.object("HORNET").expect("HORNET");
     let typh = rules.object("TYPH").expect("TYPH");
+    let htnk = rules.object("HTNK").expect("HTNK");
+    let gatech = rules.object("GATECH").expect("GATECH");
+    let e1 = rules.object("E1").expect("E1");
     assert!(typh.underwater, "fixture submarine has Underwater=yes");
 
-    // Slot selection ladder: surface ship -> gun, high aircraft -> VLS,
-    // submerged submarine -> VLS (NavalTargeting=1).
+    // Slot selection ladder: SecondaryTargets=naval,submerged,aircraft,
+    // vehicles,buildings routes each listed class to VLS; infantry stays on
+    // the 130 mm gun.
     let surface = target_facts(dest, TechnoKind::Unit, false, LandType::Water, false);
-    let surface_on_land = target_facts(dest, TechnoKind::Unit, false, LandType::Clear, false);
+    let land_vehicle = target_facts(htnk, TechnoKind::Unit, false, LandType::Clear, false);
+    let building = target_facts(gatech, TechnoKind::Building, false, LandType::Clear, false);
     let aircraft = target_facts(hornet, TechnoKind::Aircraft, true, LandType::Clear, false);
     let submarine = target_facts(typh, TechnoKind::Unit, false, LandType::Water, true);
+    let infantry = target_facts(e1, TechnoKind::Infantry, false, LandType::Clear, false);
     assert_eq!(
         select_slot(&rules, &attacker, unit, &surface),
-        0,
-        "surface ship -> T055Gun"
+        1,
+        "surface ship -> T055VLS"
     );
     assert_eq!(
-        select_slot(&rules, &attacker, unit, &surface_on_land),
-        0,
-        "shore target never selects the VLS while the gun can damage it"
+        select_slot(&rules, &attacker, unit, &land_vehicle),
+        1,
+        "shore vehicle on land -> T055VLS"
+    );
+    assert_eq!(
+        select_slot(&rules, &attacker, unit, &building),
+        1,
+        "building -> T055VLS"
     );
     assert_eq!(
         select_slot(&rules, &attacker, unit, &aircraft),
@@ -442,6 +473,11 @@ fn type055_mod_smoke_fires_both_slots() {
         select_slot(&rules, &attacker, unit, &submarine),
         1,
         "submerged submarine -> T055VLS"
+    );
+    assert_eq!(
+        select_slot(&rules, &attacker, unit, &infantry),
+        0,
+        "infantry stays on the 130 mm T055Gun"
     );
 
     // The live SelectWeapon path against real entities on a water map agrees
@@ -508,10 +544,10 @@ fn type055_mod_smoke_fires_both_slots() {
         )
     };
     let surface_shot = select_live(dest_id);
-    assert_eq!(surface_shot.0, 0);
-    assert_eq!(surface_shot.1, "T055Gun");
-    assert_eq!(surface_shot.2, "T055HE");
-    assert_eq!(surface_shot.3, 125);
+    assert_eq!(surface_shot.0, 1, "surface ship now selects the VLS slot");
+    assert_eq!(surface_shot.1, "T055VLS");
+    assert_eq!(surface_shot.2, "T055VLSWH");
+    assert_eq!(surface_shot.3, 50);
     let sub_shot = select_live(typh_id);
     assert_eq!(sub_shot.0, 1, "submerged target never resolves to slot 0");
     assert_eq!(sub_shot.1, "T055VLS");
@@ -536,6 +572,10 @@ fn type055_mod_smoke_fires_both_slots() {
         &mut entities,
         marked_entity(12, "TYPH", 20, 5, 600, soviet_id, typh_type),
     );
+    let e1_type = interner.intern("E1");
+    let mut e1_entity = marked_entity(13, "E1", 6, 6, 600, soviet_id, e1_type);
+    e1_entity.set_category_for_test(EntityCategory::Infantry);
+    let infantry_id = insert_live(&mut entities, e1_entity);
 
     detonate_weapon(
         &rules,
@@ -549,6 +589,19 @@ fn type055_mod_smoke_fires_both_slots() {
     );
     let ship_after = entities.health(ship_id).unwrap().current();
     assert_eq!(ship_after, 475, "125 gun damage at 100% vs heavy");
+
+    detonate_weapon(
+        &rules,
+        &mut entities,
+        &mut interner,
+        attacker_id,
+        infantry_id,
+        6,
+        6,
+        "T055Gun",
+    );
+    let infantry_after = entities.health(infantry_id).unwrap().current();
+    assert_eq!(infantry_after, 475, "infantry target also takes full gun damage");
 
     // The headless detonation helper has no map occupancy, so it cannot run
     // the airborne area scan; apply the aircraft burst through the same
@@ -591,6 +644,24 @@ fn type055_mod_smoke_fires_both_slots() {
             &mut entities,
             &mut interner,
             attacker_id,
+            ship_id,
+            5,
+            5,
+            "T055VLS",
+        );
+    }
+    let ship_vls_after = entities.health(ship_id).unwrap().current();
+    assert!(
+        ship_vls_after <= 475 - 74,
+        "two 50-damage VLS hits at 75% vs heavy should remove at least 74 more, got {ship_vls_after}"
+    );
+
+    for _ in 0..2 {
+        detonate_weapon(
+            &rules,
+            &mut entities,
+            &mut interner,
+            attacker_id,
             sub_id,
             20,
             5,
@@ -601,6 +672,79 @@ fn type055_mod_smoke_fires_both_slots() {
     assert!(
         sub_after <= 600 - 74,
         "two 50-damage VLS hits at 75% vs heavy should remove at least 74, got {sub_after}"
+    );
+}
+
+#[test]
+fn type055_mod_smoke_vls_spawn_cold_launch_ejection_and_homing() {
+    let rules = fixture_rules(true);
+    let mut interner = test_interner();
+    let american_id = interner.intern("Americans");
+    let soviet_id = interner.intern("Soviet");
+    let t055_type = interner.intern("T055");
+    let dest_type = interner.intern("DEST");
+    let mut entities = EntityStore::new();
+    let attacker_id = insert_live(
+        &mut entities,
+        marked_entity(1, "T055", 10, 10, 600, american_id, t055_type),
+    );
+    let target_id = insert_live(
+        &mut entities,
+        marked_entity(2, "DEST", 12, 10, 600, soviet_id, dest_type),
+    );
+    install_entity_attack_target_for_test(&mut entities, attacker_id, target_id);
+    align_attackers_to_targets(&mut entities);
+    let result = tick(&mut entities, &rules, &mut interner, 0, &mut SimRng::new(7));
+    let spawn = result
+        .projectile_spawns
+        .first()
+        .expect("T055 fires a VLS missile at a surface ship");
+    assert_eq!(
+        spawn.velocity.integer_projection(),
+        ProjectileCoord::new(0, 0, 32),
+        "a cold-launched T055VLSMissile spawns moving straight up"
+    );
+    assert_eq!(spawn.speed_leptons_per_frame, 32);
+    let guidance = spawn.guidance.expect("ROT > 0 carries guidance");
+    assert_eq!(guidance.rot, 60);
+    assert_eq!(guidance.cold_launch_frames_remaining, 12);
+    assert_eq!(guidance.cold_launch_speed, 32);
+    assert_eq!(spawn.guidance.expect("guidance copy").cold_launch_frames_remaining, 12);
+
+    let mut store = crate::sim::projectile::ProjectileStore::new();
+    let id = store.spawn(100, spawn.clone());
+    let start = store.get(id).unwrap().position();
+    let mut target_positions = BTreeMap::new();
+    target_positions.insert(target_id, spawn.initial_target_position);
+    let dummy = crate::map::resolved_terrain::SharedCellDummy::default();
+    for frame in 1..=12u32 {
+        store
+            .advance(frame, &target_positions, None, &dummy, |_, _| None)
+            .detonations
+            .is_empty()
+            .then_some(())
+            .expect("no detonation during cold-launch ejection");
+        let projectile = store.get(id).unwrap();
+        assert_eq!(projectile.position().x, start.x);
+        assert_eq!(projectile.position().y, start.y);
+        assert_eq!(projectile.position().z, start.z + frame as i32 * 32);
+        assert_eq!(
+            projectile.guidance().unwrap().cold_launch_frames_remaining,
+            12 - frame as i32
+        );
+    }
+    let mut gained_horizontal = false;
+    for frame in 13..=60u32 {
+        store.advance(frame, &target_positions, None, &dummy, |_, _| None);
+        let step = store.get(id).unwrap().velocity().integer_projection();
+        if step.x != 0 || step.y != 0 {
+            gained_horizontal = true;
+            break;
+        }
+    }
+    assert!(
+        gained_horizontal,
+        "after ejection the VLS missile homes toward its target"
     );
 }
 

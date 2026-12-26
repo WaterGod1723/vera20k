@@ -29,6 +29,8 @@ fn gsi_05_04_guided_projectile(
         acceleration: 3,
         closing_frames: 0,
         closing_accumulator_bits: 0,
+        cold_launch_frames_remaining: 0,
+        cold_launch_speed: 0,
     });
     spawn.tracks_target = true;
     spawn.target_expiry = TargetExpiryPolicy::DetonateAtLastKnown;

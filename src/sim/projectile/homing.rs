@@ -416,6 +416,8 @@ mod tests {
             acceleration: 3,
             closing_frames: 0,
             closing_accumulator_bits: 0,
+            cold_launch_frames_remaining: 0,
+            cold_launch_speed: 0,
         };
         let mut v = Velocity::new(1, 0, 0);
         let rows = corpus["physical_ifv"]["cardinal_acceleration_only"]
@@ -490,6 +492,8 @@ mod tests {
                 acceleration: prepared["acceleration"].as_i64().unwrap() as i32,
                 closing_frames: input["closing_count"].as_i64().unwrap_or(0) as i32,
                 closing_accumulator_bits: input["closing_accum"].as_f64().unwrap_or(0.0).to_bits(),
+                cold_launch_frames_remaining: 0,
+                cold_launch_speed: 0,
             });
             let mut store = ProjectileStore::new();
             store.spawn_at(1, 0, shot, shot.origin);
@@ -640,6 +644,8 @@ mod tests {
                 acceleration: kind.acceleration,
                 closing_frames: 0,
                 closing_accumulator_bits: 0,
+                cold_launch_frames_remaining: 0,
+                cold_launch_speed: 0,
             });
             let mut store = ProjectileStore::new();
             store.spawn_at(1, 0, shot, shot.origin);
@@ -751,6 +757,8 @@ mod tests {
                 acceleration: 3,
                 closing_frames: 0,
                 closing_accumulator_bits: 0,
+                cold_launch_frames_remaining: 0,
+                cold_launch_speed: 0,
             };
             let frame = input["binary_frame"].as_i64().unwrap() as i32;
             let id = input["unique_id"].as_i64().unwrap() as i32;
@@ -876,6 +884,8 @@ mod tests {
             acceleration: 3,
             closing_frames: 0,
             closing_accumulator_bits: 0,
+            cold_launch_frames_remaining: 0,
+            cold_launch_speed: 0,
         };
         let old = Coord::new(0, 0, 0);
         // Phase 0 makes 0·inf (NaN) and phase 4 a positive sine (inf), each

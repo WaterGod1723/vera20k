@@ -1941,6 +1941,12 @@ impl ObjectType {
             weapon_offsets: Default::default(),
             kratos_freeze: crate::rules::kratos_freeze::FreezeRules::read(section),
             weapon_count: 0,
+            secondary_targets: section.read_string_with(
+                "SecondaryTargets",
+                256,
+                crate::rules::secondary_targets::SecondaryTargetMask::default(),
+                |_, value| crate::rules::secondary_targets::SecondaryTargetMask::parse(value),
+            ),
             naval_targeting: section.read_int("NavalTargeting", 0),
             land_targeting: section.read_int("LandTargeting", 0),
             underwater: section.read_bool("Underwater", false),

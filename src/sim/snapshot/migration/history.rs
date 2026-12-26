@@ -1251,6 +1251,17 @@ const HISTORY: &[Writer] = &[
         after: &[0x9105_1694],
         adds: &[Fields("SavedMapMetadata", &["replay_start"])],
     },
+    // VERA-only projectile cold launch (`docs/en/secondary-targets-cold-launch.md`):
+    // a guided projectile's vertical ejection counter and speed. Older worlds
+    // stored no cold-launch state and fly the stock guided path.
+    Writer {
+        layout: 0xB484_C983,
+        after: &[0x9105_1694],
+        adds: &[Fields(
+            "ProjectileGuidance",
+            &["cold_launch_frames_remaining", "cold_launch_speed"],
+        )],
+    },
 ];
 
 /// The layout this build writes, which every conversion targets.

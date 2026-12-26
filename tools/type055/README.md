@@ -1,10 +1,11 @@
 # Type 055 Destroyer mod tooling
 
-`data/Mods/Type055` is a mod-only addition (no engine changes) that adds the
-Type 055 guided-missile destroyer (`T055`) as a late-game naval unit for every
-house. It layers `t055-data.ini` / `t055-graphics.ini` onto retail
-`rulesmd.ini` / `artmd.ini` through `[$Include]` roots and requires Ares for the
-all-house `Prerequisite.Lists`.
+`data/Mods/Type055` adds the Type 055 guided-missile destroyer (`T055`) as a
+late-game naval unit for every house. It layers `t055-data.ini` /
+`t055-graphics.ini` onto retail `rulesmd.ini` / `artmd.ini` through
+`[$Include]` roots and requires Ares for the all-house `Prerequisite.Lists`.
+The unit uses VERA20k's opt-in `SecondaryTargets=` weapon selection and
+projectile cold-launch keys ([rules reference](../../docs/en/secondary-targets-cold-launch.md)).
 
 ## Regenerate the art
 
@@ -26,9 +27,10 @@ and 60×48 inspection images next to it.
 python tools/type055/validate.py data/Mods/Type055
 ```
 
-Pure stdlib; checks the manifest, INI structure/cross-references/strings, GLB
-structure and budgets, node names and bounds, scaling (`ModelSize=820`,
-`TurretOffset=164`, FLH), mask and cameo pixels, and the triangle budget.
+Pure stdlib; checks the manifest, INI structure/cross-references/strings,
+`SecondaryTargets=`, the VLS cold-launch keys, GLB structure and budgets, node
+names and bounds, scaling (`ModelSize=820`, `TurretOffset=164`, FLH), mask and
+cameo pixels, and the triangle budget.
 
 To prove deterministic regeneration:
 
@@ -64,11 +66,13 @@ in English (`strings.ini`) and Simplified Chinese (`strings.zh-CN.ini`).
   `MovementZone=Water` keeps the ship water-only; the Ship locomotor CLSID is
   `{2BEA74E1-7CCA-11D3-BE14-00104B62A16C}` (an unknown CLSID would fall back
   to teleport).
-- `Primary` 130 mm gun (`T055Gun`/`T055GunE`) engages ships and shore targets;
-  `Secondary` VLS (`T055VLS`/`T055VLSE`) with `NavalTargeting=1` engages
-  high-flying aircraft and submerged submarines. `SensorsSight=8` matches stock
-  `DEST`, so submerged (cloaked) submarines are detected and the VLS can acquire
-  and keep them as targets.
+- `SecondaryTargets=naval,submerged,aircraft,vehicles,buildings` routes surface
+  ships, submerged submarines, aircraft, land vehicles and buildings to the
+  `Secondary` VLS (`T055VLS`/`T055VLSE`); infantry stays on the `Primary`
+  130 mm gun (`T055Gun`/`T055GunE`). `T055VLSMissile` uses `ColdLaunch=yes`
+  with `ColdLaunchSpeed=32` and `ColdLaunchFrames=12`, so it ejects vertically
+  before homing. `SensorsSight=8` matches stock `DEST`, so submerged (cloaked)
+  submarines are detected and the VLS can acquire and keep them as targets.
 - Retail references by name only: projectile images `120MM` and `DRAGON`,
   explosion/voice/sound IDs from stock data.
 - `ModelSize=820` is in leptons and accounts for the engine's

@@ -107,6 +107,13 @@ pub struct ProjectileGuidance {
     /// Bullet+118/+120, independent of the CourseLock counter.
     pub closing_frames: i32,
     pub closing_accumulator_bits: u64,
+    /// VERA-only cold launch: vertical ejection frames still to run. Zero
+    /// means stock guided flight; older saves default to zero.
+    #[serde(default)]
+    pub cold_launch_frames_remaining: i32,
+    /// VERA-only cold launch: vertical ejection speed in leptons per frame.
+    #[serde(default)]
+    pub cold_launch_speed: i32,
 }
 
 /// Serialized `BulletClass` SHP animation bytes (`this+0x12c/+0x12d`).
@@ -2581,7 +2588,10 @@ impl Projectile {
         let mut near_target = false;
 
         let mut ordinary_motion = None;
-        // A module's step (RFC 0001 section 9) replaces whichever arm
+        let cold_launch_ejecting = projectile.guidance.is_some_and(|guidance| {
+            guidance.cold_launch_frames_remaining > 0 && guidance.cold_launch_speed > 0
+        });
+        // A module's step (RFC 0001 section 9) replaces whichever arm that
         // follows; that arm's own detonation tests go with it.
         let mut candidate = if let Some(motion) = module_motion {
             if let Some(velocity) = motion.velocity {
@@ -2596,6 +2606,27 @@ impl Projectile {
                     projectile.position.z.wrapping_add(step.z),
                 )
             })
+        } else if cold_launch_ejecting {
+            // VERA-only cold launch: vertical ejection with no steering,
+            // ignition or homing impact test. The next frame after the
+            // counter reaches zero takes the normal guided arm below.
+            let speed = projectile
+                .guidance
+                .map_or(0, |guidance| guidance.cold_launch_speed);
+            let velocity = ProjectileVelocity::new(0, 0, speed);
+            projectile.velocity = velocity;
+            projectile.speed_leptons_per_frame =
+                speed.clamp(0, i32::from(u16::MAX)) as u16;
+            let step = velocity.integer_projection();
+            let candidate = ProjectileCoord::new(
+                projectile.position.x.wrapping_add(step.x),
+                projectile.position.y.wrapping_add(step.y),
+                projectile.position.z.wrapping_add(step.z),
+            );
+            if let Some(guidance) = projectile.guidance.as_mut() {
+                guidance.cold_launch_frames_remaining -= 1;
+            }
+            candidate
         } else if projectile.guidance.is_some() {
             let step = homing::step(
                 projectile,
@@ -2803,7 +2834,10 @@ impl Projectile {
         // and nothing else. Dropping suppresses only detector-driven admission
         // after Check, preserving its watermark and collision-side result.
         let mut fuse_mode = 0;
-        if projectile.ranged_fuse && projectile.arm_timer.expired(binary_frame as i32) {
+        if !cold_launch_ejecting
+            && projectile.ranged_fuse
+            && projectile.arm_timer.expired(binary_frame as i32)
+        {
             let distance =
                 proximity_check_distance(selected_candidate, projectile.proximity_reference);
             let (mode, next_distance) =
@@ -4112,6 +4146,8 @@ mod tests {
                         acceleration: 3,
                         closing_frames: 0,
                         closing_accumulator_bits: 0,
+                        cold_launch_frames_remaining: 0,
+                        cold_launch_speed: 0,
                     }),
                     visual: ProjectileVisualState::new(0, 0, 0),
                     arm_frames,
@@ -4168,5 +4204,198 @@ mod tests {
             fly(150, 0, 0).expect("stationary target missile detonates");
         assert_eq!(reason_still, ProjectileDetonationReason::ReachedTarget);
         assert_eq!(det_still, target_still);
+    }
+
+    fn cold_launch_shot(
+        origin: ProjectileCoord,
+        target: ProjectileCoord,
+        cold_launch_frames: i32,
+        cold_launch_speed: i32,
+    ) -> ProjectileSpawn {
+        let mut shot = spawn(ProjectileTarget::Entity(42));
+        shot.origin = origin;
+        shot.initial_target_position = target;
+        shot.speed_leptons_per_frame = 1;
+        shot.velocity = ProjectileVelocity::new(1, 0, 0);
+        shot.guidance = Some(ProjectileGuidance {
+            rot: 60,
+            missile_rot_var: crate::util::native_x87::NativeF64Bits::from_bits(
+                0.25f64.to_bits(),
+            ),
+            course_lock_duration: 0,
+            course_frames: 0,
+            course_locked: true,
+            very_high: false,
+            max_speed: 179,
+            acceleration: 3,
+            closing_frames: 0,
+            closing_accumulator_bits: 0,
+            cold_launch_frames_remaining: cold_launch_frames,
+            cold_launch_speed,
+        });
+        shot.ranged_fuse = true;
+        shot.arm_frames = 0;
+        shot.tracks_target = true;
+        shot
+    }
+
+    fn advance_cold_test_frame(
+        projectile: &mut Projectile,
+        frame: u32,
+        target: ProjectileCoord,
+    ) -> ProjectileAdvanceResult {
+        let dummy = SharedCellDummy::default();
+        let head = projectile.begin_ai_visit_local();
+        projectile.advance_after_head_local(
+            head,
+            frame,
+            |_, _| Some(target),
+            None,
+            &dummy,
+            6,
+            false,
+            false,
+            600,
+            false,
+            |_, _, _| None,
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn cold_launch_ejects_vertically_for_n_frames_without_steering_or_fuse() {
+        let origin = ProjectileCoord::new(5 * 256, 5 * 256, 600);
+        // A target 32 leptons above the origin would arm the ranged fuse on the
+        // first ejection frame unless the ranged-fuse check is suppressed.
+        let target = ProjectileCoord::new(origin.x, origin.y, origin.z + 32);
+        let shot = cold_launch_shot(origin, target, 3, 32);
+        let mut store = ProjectileStore::new();
+        let id = store.spawn(1, shot);
+        let mut projectile = store.get(id).unwrap().clone();
+        for frame in 1..=3u32 {
+            let before = projectile.position;
+            let result = advance_cold_test_frame(&mut projectile, frame, target);
+            assert!(
+                result.detonations.is_empty(),
+                "ejection frame {frame} must not detonate"
+            );
+            assert_eq!(projectile.position.x, origin.x);
+            assert_eq!(projectile.position.y, origin.y);
+            assert_eq!(
+                projectile.position.z,
+                before.z + 32,
+                "ejection advances z by exactly the cold-launch speed"
+            );
+            assert_eq!(
+                projectile.velocity.native(),
+                ProjectileVelocity::new(0, 0, 32).native(),
+                "ejection velocity stays exactly vertical"
+            );
+            assert_eq!(projectile.speed_leptons_per_frame, 32);
+            let guidance = projectile.guidance.unwrap();
+            assert_eq!(guidance.cold_launch_frames_remaining, 3 - frame as i32);
+            assert_eq!(guidance.cold_launch_speed, 32);
+            assert_eq!(guidance.course_frames, 0, "no homing ramp during ejection");
+        }
+    }
+
+    #[test]
+    fn cold_launch_homes_after_ejection_and_reaches_the_target() {
+        let origin = ProjectileCoord::new(5 * 256, 5 * 256, 600);
+        let target = ProjectileCoord::new(10 * 256, 5 * 256, 0);
+        let shot = cold_launch_shot(origin, target, 3, 32);
+        let mut store = ProjectileStore::new();
+        let id = store.spawn(1, shot);
+        let mut projectile = store.get(id).unwrap().clone();
+        for frame in 1..=3u32 {
+            advance_cold_test_frame(&mut projectile, frame, target);
+        }
+        assert_eq!(
+            projectile.position,
+            ProjectileCoord::new(origin.x, origin.y, origin.z + 3 * 32)
+        );
+        assert_eq!(
+            projectile.guidance.unwrap().cold_launch_frames_remaining,
+            0
+        );
+
+        let mut gained_horizontal_velocity = false;
+        let mut moved_toward_target = false;
+        let mut detonation = None;
+        for frame in 4..=1000u32 {
+            let before = projectile.position;
+            let result = advance_cold_test_frame(&mut projectile, frame, target);
+            let step = projectile.velocity.integer_projection();
+            if step.x != 0 || step.y != 0 {
+                gained_horizontal_velocity = true;
+            }
+            if projectile.position.x > before.x || projectile.position.y != before.y {
+                moved_toward_target = true;
+            }
+            if let Some(first) = result.detonations.first() {
+                detonation = Some((first.reason, frame));
+                break;
+            }
+        }
+        assert!(
+            gained_horizontal_velocity,
+            "homing must turn the vertical velocity toward the target"
+        );
+        assert!(
+            moved_toward_target,
+            "homing must move toward the target after ignition"
+        );
+        let (reason, frame) = detonation.expect("cold-launched missile reaches its target");
+        assert!(frame > 3, "detonation cannot happen during ejection");
+        assert!(
+            matches!(
+                reason,
+                ProjectileDetonationReason::ReachedTarget
+                    | ProjectileDetonationReason::Collision
+                    | ProjectileDetonationReason::Fuse
+            ),
+            "unexpected detonation reason {reason:?}"
+        );
+    }
+
+    #[test]
+    fn stock_guided_projectile_without_cold_launch_keeps_old_path() {
+        let origin = ProjectileCoord::new(5 * 256, 5 * 256, 600);
+        let target = ProjectileCoord::new(10 * 256, 5 * 256, 0);
+        let shot = cold_launch_shot(origin, target, 0, 0);
+        let mut store = ProjectileStore::new();
+        let id = store.spawn(1, shot);
+        let mut projectile = store.get(id).unwrap().clone();
+        advance_cold_test_frame(&mut projectile, 1, target);
+        let step = projectile.velocity.integer_projection();
+        assert!(
+            step.x != 0 || step.y != 0,
+            "cold launch absent follows the old guided launch path"
+        );
+        assert_ne!(projectile.position.x, origin.x);
+    }
+
+    #[test]
+    fn cold_launch_guidance_serde_roundtrip_preserves_runtime_state() {
+        let guidance = ProjectileGuidance {
+            rot: 60,
+            missile_rot_var: crate::util::native_x87::NativeF64Bits::from_bits(
+                0.25f64.to_bits(),
+            ),
+            course_lock_duration: 0,
+            course_frames: 0,
+            course_locked: true,
+            very_high: false,
+            max_speed: 179,
+            acceleration: 3,
+            closing_frames: 0,
+            closing_accumulator_bits: 0,
+            cold_launch_frames_remaining: 7,
+            cold_launch_speed: 32,
+        };
+        let bytes = crate::util::save_codec::serialize(&guidance).unwrap();
+        let restored: ProjectileGuidance = crate::util::save_codec::deserialize(&bytes).unwrap();
+        assert_eq!(restored, guidance);
     }
 }
