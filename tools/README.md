@@ -62,6 +62,7 @@ oracle families index their own fixtures and producers.
 | Run one bounded child with retained diagnostics | `tools.child_process.run_child` (shared by capture wrappers) |
 | Check shell UI matrices | [exact shell matrix](exact_shell_ui_matrix/README.md) |
 | Run stock-YR end-to-end checks and available native comparisons | [end-to-end checks](e2e_parity/README.md), `python -m tools.e2e_parity run` |
+| Inspect, fight, edit and capture stitched weapon-animation sheets for a combat-unit mod | [mod debugger](mod_debug/README.md), `python -m tools.mod_debug` |
 | Synchronize authoritative skill sources | `python tools/skill_sync.py --write`, then `--check` |
 
 ## Capture files
