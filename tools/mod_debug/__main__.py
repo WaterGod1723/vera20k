@@ -49,12 +49,14 @@ def _scene_inputs(layout: ini.ModLayout, args: argparse.Namespace
     target_kind = target_info.kind
     attacker_naval = attacker_info.is_naval()
     target_naval = target_info.is_naval()
+    default_attacker, default_target = cap.default_scene_cells(
+        attacker_kind, attacker_naval, target_kind, target_naval)
     attacker_cell = cap.parse_cell(args.attacker_cell)
     if attacker_cell is None:
-        attacker_cell = cap.default_cell(attacker_kind, attacker_naval, True)
+        attacker_cell = default_attacker
     target_cell = cap.parse_cell(args.target_cell)
     if target_cell is None:
-        target_cell = cap.default_cell(target_kind, target_naval, False)
+        target_cell = default_target
     return (attacker, attacker_info, target, target_info,
             attacker_cell, target_cell, attacker_kind, target_kind)
 
@@ -95,6 +97,20 @@ def command_set(args: argparse.Namespace) -> int:
         if not key:
             raise ini.ModError(f"--set has an empty key: {item!r}")
         pairs.append((key, value))
+    mismatches = inspect.unit_key_mismatches(
+        layout, section, [key for key, _ in pairs])
+    warnings: list[str] = []
+    if mismatches:
+        keys_label = ", ".join(mismatches)
+        verb = "is a weapon key" if len(mismatches) == 1 else "are weapon keys"
+        message = (
+            f"{keys_label} {verb}, but section [{section}] looks like a unit "
+            "section; putting them there usually has no effect. Pass --section "
+            "<WeaponSection> (see `inspect`), or --allow-mismatch if this is "
+            "intentional.")
+        if not args.allow_mismatch:
+            raise ini.ModError(message)
+        warnings.append(message)
     if args.file:
         target_path = (layout.root / args.file).resolve()
         try:
@@ -128,11 +144,14 @@ def command_set(args: argparse.Namespace) -> int:
                     for key, value, old in changes],
         "changed": changed,
         "dry_run": bool(args.dry_run),
+        "warnings": warnings,
     }
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(f"{'Would edit' if args.dry_run else 'Edited'} {target_path} [{section}]")
+        for warning in warnings:
+            print(f"WARNING: {warning}", file=sys.stderr)
         for key, value, old in changes:
             print(f"  {key}: {old!r} -> {value!r}")
         if changed:
@@ -148,7 +167,8 @@ def _probe_and_schedule(cap_env: cap.Environment, work: Path, mod_name: str,
                         attacker: str, attacker_info: inspect.UnitInfo,
                         target: str, attacker_cell: tuple[int, int],
                         target_cell: tuple[int, int], probe_ticks: int,
-                        frames: int, progress) -> tuple[list[int], dict | None, Path]:
+                        frames: int, shots: int, progress
+                        ) -> tuple[list[int], dict | None, Path]:
     profile = cap.build_attack_profile(
         cap_env.repo, map_path, attacker, target, attacker_cell, target_cell,
         probe_ticks)
@@ -157,9 +177,15 @@ def _probe_and_schedule(cap_env: cap.Environment, work: Path, mod_name: str,
     cap.run_capture(cap_env, work, mod_name, profile, probe_out)
     capture = cap.load_capture_json(probe_out)
     analysis = cap.analyze_capture(capture, attacker, target)
+    shot_ticks = [row["first_tick"] for row in analysis["projectiles"]]
+    if shots > 1:
+        shot_ticks = shot_ticks[:shots]
+    else:
+        shot_ticks = None
     ticks = cap.schedule_sheet_ticks(
         analysis["first_fire_tick"], analysis["first_target_damage_tick"],
-        analysis["last_projectile_tick"], frames=frames, max_tick=probe_ticks)
+        analysis["last_projectile_tick"], frames=frames, max_tick=probe_ticks,
+        shot_ticks=shot_ticks)
     return ticks, analysis, probe_out
 
 
@@ -196,7 +222,8 @@ def command_sheet(args: argparse.Namespace) -> int:
         ticks, analysis, probe_out = _probe_and_schedule(
             env, work, mod_name, layout, map_path, attacker, attacker_info,
             target, attacker_cell, target_cell,
-            max(1, args.probe_ticks), max(2, args.frames), progress)
+            max(1, args.probe_ticks), max(2, args.frames),
+            max(1, args.shots), progress)
         progress(f"planned ticks: {ticks}")
 
     frames_data: list[tuple[int, int, int, bytearray]] = []
@@ -236,7 +263,7 @@ def command_sheet(args: argparse.Namespace) -> int:
         frame_path = output / f"frame-{tick:04d}.png"
         png.write_png_rgb(frame_path, scaled_w, scaled_h, cropped)
         delta = (tick - first_tick) / cap.SIMULATION_HZ
-        label = f"tick {tick} (+{delta:.2f}s)"
+        label = f"tick {tick} (+{delta:.2f} sec)"
         cells.append((label, scaled_w, scaled_h, cropped))
         cell_meta.append({"tick": tick, "file": str(frame_path),
                           "seconds_from_first": round(delta, 3)})
@@ -388,6 +415,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--file", help="explicit INI file relative to the mod folder")
     p.add_argument("--set", action="append", metavar="KEY=VALUE",
                    help="value to set (repeatable)")
+    p.add_argument("--allow-mismatch", action="store_true",
+                   help="write weapon-looking keys into a unit section anyway")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=command_set)
@@ -403,6 +432,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="ticks in the timing probe run (default: 180)")
     p.add_argument("--frames", type=int, default=6,
                    help="number of frames in an automatically planned sheet (default: 6)")
+    p.add_argument("--shots", type=int, default=1,
+                   help="when the probe sees several shots, anchor frames on the first N (default: 1)")
     p.add_argument("--crop", help="crop X,Y,W,H in frame pixels (default: auto around changed pixels)")
     p.add_argument("--scale", type=int, default=2, help="nearest-neighbour scale (default: 2)")
     p.add_argument("--columns", type=int, default=3, help="contact-sheet columns (default: 3)")
@@ -429,7 +460,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _configure_console() -> None:
+    """Keep Windows console output readable instead of failing on Unicode."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError, AttributeError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_console()
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

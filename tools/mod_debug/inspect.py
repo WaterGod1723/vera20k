@@ -74,6 +74,34 @@ class UnitInfo:
         }
 
 
+_WEAPON_ONLY_KEYS = frozenset({
+    "DAMAGE", "ROF", "BURST", "PROJECTILE", "WARHEAD", "MINIMUMRANGE", "ANIM",
+})
+_UNIT_SECTION_KEYS = frozenset({
+    "STRENGTH", "ARMOR", "SPEEDTYPE", "COST", "PRIMARY", "SECONDARY", "SIGHT",
+})
+
+
+def weapon_key_hint(key: str) -> bool:
+    """True for keys that almost always belong to a weapon section."""
+    upper = key.upper()
+    if upper in _WEAPON_ONLY_KEYS:
+        return True
+    return upper.startswith("BURSTDELAY") and upper[len("BURSTDELAY"):].isdigit()
+
+
+def unit_key_mismatches(layout: ini.ModLayout, section: str,
+                        keys: list[str]) -> list[str]:
+    """Return weapon-ish keys supplied for a section that looks like a unit."""
+    section_upper = section.upper()
+    declared = {item.type_id.upper() for item in layout.declared_types()}
+    section_rules = set(layout.effective(section, "rules"))
+    looks_like_unit = section_upper in declared or bool(section_rules & _UNIT_SECTION_KEYS)
+    if not looks_like_unit:
+        return []
+    return [key for key in keys if weapon_key_hint(key)]
+
+
 def _flat(values: dict[str, tuple[str, Path]]) -> dict[str, tuple[str, str]]:
     return {key: (value, str(path)) for key, (value, path) in values.items()}
 

@@ -47,10 +47,13 @@ Resolution order:
 
 | Setting | Flag | Environment | Default |
 | --- | --- | --- | --- |
-| Game folder | `--game-dir` | `VERA20K_GAME_DIR`, then `RA2_DIR` | `GameDir=` in `VERA.INI` (checkout, current folder, then user config) |
-| Executable | `--exe` | `VERA20K_EXE` | newest preserved `target/owned-worktrees/*/{release,fast}` or `target/{release,fast}` build |
+| Game folder | `--game-dir` | `VERA20K_GAME_DIR`, then `RA2_DIR` | `GameDir=` in `VERA.INI` (checkout, current folder, user config), or the last working path remembered in `target/mod-debug/environment.json` |
+| Executable | `--exe` | `VERA20K_EXE` | remembered executable, otherwise newest preserved `target/owned-worktrees/*/{release,fast}` or `target/{release,fast}` build |
 | Runtime copy | `--mod-name`, `--work` | | isolated folder under `target/mod-debug/` |
 
+A successful resolution of the game folder and executable is remembered in
+`target/mod-debug/environment.json` (ignored by Git), so a path supplied once
+via `--game-dir` / `--exe` or the environment is reused on later commands.
 Prepare a checkout's ignored `VERA.INI` / `ini/` configuration with
 `python -m tools.prepare_checkout` if the game folder is not discovered
 automatically. Captures run from an isolated scratch folder: the tool writes a
@@ -98,6 +101,10 @@ that defines the section (for rules or art, using key-name hints such as
 - Repeat `--set` to change several keys in one section.
 - `--dry-run` prints what would change without writing; a unified diff is
   printed after a write.
+- Weapon-only keys such as `Damage`, `ROF`, `Burst`, `Projectile` and
+  `Warhead` are rejected when the target is a unit section (they would normally
+  be silently ignored by the engine). Use `--section <WeaponSection>` from
+  `inspect`; pass `--allow-mismatch` only to override that guard intentionally.
 
 ### `fight MOD --attacker UNIT [--target HTNK] [--ticks 450]`
 
@@ -108,10 +115,12 @@ one deterministic capture for the requested ticks (default 450 ticks = 10 s at
 
 The summary reports attacker/target health before and after, hits, total
 damage, average damage per hit, observed DPS, time to first damage, time to
-kill, first fire tick, projectile count/types and weapons seen. Placement is
-automatic: land units use a clear land cell, naval units (`Naval=yes`,
-`SpeedType=Float` or `MovementZone=Water`) use the lake cells from the
-observation map. Override with `--attacker-cell X,Y` / `--target-cell X,Y`.
+kill, first fire tick, projectile count/types, and separate attacker/target
+weapons. Placement is automatic: land units use clear land cells, naval units
+(`Naval=yes`, `SpeedType=Float` or `MovementZone=Water`) use water cells, and
+mixed land/sea pairs are placed on opposite sides of the shoreline close
+enough to engage without a long approach. Override with
+`--attacker-cell X,Y` / `--target-cell X,Y`.
 
 ### `sheet MOD --attacker UNIT [--target HTNK] [--frames 6]`
 
@@ -123,12 +132,18 @@ By default the tool first runs a probe capture for `--probe-ticks` ticks
 (default 180) and reads per-tick observations to find the first projectile
 spawn, first target damage and last projectile tick. It then plans `--frames`
 ticks around those events (`--ticks 9,11,12,13,85,86` skips the probe and uses
-exactly those ticks). Each tick is captured in a fresh deterministic run.
-Frames are cropped around the pixels that changed between captures
-(`--crop X,Y,W,H` overrides), upscaled with nearest-neighbour (`--scale`,
-default 2), and laid out left-to-right in a grid (`--columns`, default 3).
-Every cell is labelled with its simulation tick and seconds relative to the
-first frame.
+exactly those ticks). When the probe sees several shots, `--shots N` anchors
+frames on the first N projectile spawns (useful for bursts and repeated ROF
+fire; keep `--probe-ticks` long enough to see them). Each tick is captured in a
+fresh deterministic run.
+
+Frames are auto-cropped around the changed playfield pixels, expanding beyond
+the default crop so the whole action (attacker, projectiles and target) stays
+visible, while ignoring the sidebar, bottom command bar and scattered
+background shimmer (`--crop X,Y,W,H` overrides). Frames are upscaled with
+nearest-neighbour (`--scale`, default 2) and laid out left-to-right in a grid
+(`--columns`, default 3). Every cell is labelled with its simulation tick and
+seconds relative to the first frame.
 
 `sheet.json` records the chosen ticks, crop, per-frame files, cell positions
 and the probe fight analysis. Point `--output` at a stable folder to keep the

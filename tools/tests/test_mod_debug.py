@@ -4,9 +4,11 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools.mod_debug import __main__ as cli
 from tools.mod_debug import capture, ini, inspect, png
@@ -362,6 +364,29 @@ class SetCommandTests(unittest.TestCase):
             "--file", "missing/child.ini", "--set", "A=1", "--json")
         self.assertEqual(code, 0)
 
+    def test_set_blocks_weapon_keys_in_unit_section_unless_allowed(self):
+        before = (self.root / "rules.ini").read_text(encoding="utf-8")
+        code, _, err = self.run_cli(
+            "set", str(self.root), "--unit", "TESTTANK",
+            "--set", "DAMAGE=999", "--set", "ROF=20")
+        self.assertEqual(code, 2)
+        self.assertIn("weapon key", err)
+        self.assertIn("--section <WeaponSection>", err)
+        self.assertEqual((self.root / "rules.ini").read_text(encoding="utf-8"), before)
+
+        code, output, err = self.run_cli(
+            "set", str(self.root), "--unit", "TESTTANK",
+            "--set", "DAMAGE=999", "--allow-mismatch", "--json")
+        self.assertEqual(code, 0)
+        result = json.loads(output)
+        self.assertTrue(result["warnings"])
+        self.assertIn("DAMAGE", (self.root / "addon.ini").read_text(encoding="utf-8"))
+        # The correct section still works normally.
+        code, output, _ = self.run_cli(
+            "set", str(self.root), "--section", "TestGun", "--set", "Damage=777", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output)["changes"][0]["old"], "100")
+
 
 class PngTests(unittest.TestCase):
     def test_png_round_trip_and_bgra_conversion(self):
@@ -487,6 +512,9 @@ class CaptureAnalysisTests(unittest.TestCase):
         self.assertEqual(analysis["average_damage_per_hit"], 200.0)
         self.assertEqual(analysis["projectile_count"], 1)
         self.assertIn("TestGun", analysis["weapons_seen"])
+        self.assertEqual(analysis["attacker_weapons"], ["TestGun"])
+        self.assertEqual(analysis["target_weapons"], [])
+        self.assertEqual(analysis["projectiles"][0]["side"], "attacker")
         self.assertEqual(analysis["attacker"]["final_health"], 500)
         self.assertFalse(analysis["target"]["alive"])
         self.assertEqual(analysis["time_to_first_damage_seconds"], round(20 / 45.0, 3))
@@ -527,6 +555,49 @@ class CaptureAnalysisTests(unittest.TestCase):
         self.assertEqual(len(idle), 4)
         self.assertEqual(idle, sorted(set(idle)))
         self.assertTrue(all(1 <= tick <= 100 for tick in idle))
+
+        multi = capture.schedule_sheet_ticks(
+            73, 90, 120, frames=6, max_tick=300, shot_ticks=[73, 118])
+        self.assertEqual(len(multi), 6)
+        self.assertEqual(multi, sorted(set(multi)))
+        self.assertIn(73, multi)
+        self.assertIn(90, multi)
+        self.assertIn(118, multi)
+
+        # A single shot list keeps the original first-shot bracket.
+        single = capture.schedule_sheet_ticks(
+            12, 85, 86, frames=6, max_tick=180, shot_ticks=[12])
+        self.assertEqual(single, ticks)
+
+    def test_auto_crop_expands_to_fit_changed_bbox_with_margin(self):
+        width, height = 400, 400
+        baseline = bytearray(width * height * 3)
+        frames = [bytearray(baseline), bytearray(baseline)]
+        # A tall, wide changed region that the old fixed 100x80 crop would clip.
+        for y in range(60, 260):
+            for x in range(40, 180):
+                if x in (40, 179) or y in (60, 259):
+                    offset = (y * width + x) * 3
+                    frames[0][offset:offset + 3] = b"\x00\xff\x00"
+        x0, y0, crop_w, crop_h = capture.auto_crop_bounds(
+            frames, width, height, default_width=100, default_height=80, margin=10)
+        self.assertTrue(40 - 10 >= x0 and x0 <= 40)
+        self.assertGreaterEqual(x0 + crop_w, 179 + 10 + 1)
+        self.assertLessEqual(y0, 60 - 10)
+        self.assertGreaterEqual(y0 + crop_h, 259 + 10 + 1)
+        self.assertLessEqual(x0 + crop_w, width - 160)
+        self.assertLessEqual(y0 + crop_h, height - 48)
+
+        # Changes only inside the sidebar/bottom command bar are ignored.
+        ui_frames = [bytearray(baseline), bytearray(baseline)]
+        for y in range(370, 395):
+            for x in range(300, 390):
+                offset = (y * width + x) * 3
+                ui_frames[0][offset:offset + 3] = b"\xff\xff\xff"
+        x0, y0, crop_w, crop_h = capture.auto_crop_bounds(ui_frames, width, height)
+        self.assertEqual((crop_w, crop_h), (240, 220))
+        self.assertLessEqual(y0 + crop_h, height - 48)
+        self.assertLessEqual(x0 + crop_w, width - 160)
 
     def test_auto_crop_centres_on_changed_pixels(self):
         width, height = 400, 300
@@ -611,6 +682,38 @@ class CaptureAnalysisTests(unittest.TestCase):
                          capture.WATER_ATTACKER_CELL)
         self.assertNotEqual(capture.default_cell("unit", False, True),
                             capture.default_cell("unit", False, False))
+
+    def test_default_scene_cells_keep_mixed_pairs_in_weapon_range(self):
+        attacker, target = capture.default_scene_cells("unit", True, "unit", False)
+        self.assertEqual(attacker, capture.WATER_ATTACKER_CELL)
+        self.assertEqual(target, capture.NAVAL_TO_LAND_TARGET_CELL)
+        self.assertLessEqual(abs(target[0] - attacker[0]) + abs(target[1] - attacker[1]), 11)
+        self.assertEqual(capture.default_scene_cells("unit", True, "unit", True),
+                         (capture.WATER_ATTACKER_CELL, capture.WATER_TARGET_CELL))
+        self.assertEqual(capture.default_scene_cells("unit", False, "unit", False),
+                         (capture.LAND_ATTACKER_CELL, capture.LAND_TARGET_CELL))
+        self.assertEqual(capture.default_scene_cells("unit", False, "unit", True),
+                         (capture.LAND_ATTACKER_CELL, capture.LAND_TO_NAVAL_TARGET_CELL))
+
+    def test_remembered_environment_is_used_when_config_has_no_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            repo.mkdir()
+            game = root / "game"
+            game.mkdir()
+            (game / "ra2md.mix").write_bytes(b"")
+            exe = root / "vera20k.exe"
+            exe.write_bytes(b"")
+            with patch.object(capture, "_config_candidates", return_value=[]), \
+                    patch.dict(os.environ, {"VERA20K_GAME_DIR": "", "RA2_DIR": "",
+                                            "VERA20K_EXE": ""}):
+                with self.assertRaises(capture.CaptureError):
+                    capture.resolve_game_dir(cwd=root, repo=repo)
+                capture._remember_environment(repo, game, exe)
+                self.assertEqual(capture.resolve_game_dir(cwd=root, repo=repo), game)
+                with patch.object(capture, "_executable_candidates", return_value=[]):
+                    self.assertEqual(capture.resolve_executable(repo=repo), exe.resolve())
 
 
 class StitchCommandTests(unittest.TestCase):

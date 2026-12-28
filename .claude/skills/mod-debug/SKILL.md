@@ -24,7 +24,9 @@ scratch profile, so the player's installed mod and `VERA.INI` are not changed.
    `--game-dir <retail-folder>` (must contain `ra2md.mix`) and/or `--exe
    <vera20k>`; `VERA20K_GAME_DIR` / `RA2_DIR` and `VERA20K_EXE` are also read.
    The default game folder comes from `GameDir=` in `VERA.INI`; the default
-   executable is the newest preserved optimized build under `target/`.
+   executable is the newest preserved optimized build under `target/`. Once
+   resolved, both paths are remembered in `target/mod-debug/environment.json`
+   and reused by later commands.
 
 3. **Measure and view the current behavior.**
 
@@ -34,13 +36,14 @@ scratch profile, so the player's installed mod and `VERA.INI` are not changed.
    ```
 
    `fight` reports health changes, hits, damage, observed DPS, TTK, first fire
-   tick, projectiles and weapons. `sheet` probes first fire/impact, captures
-   several ticks, crops to changed pixels, and writes one labelled contact sheet
-   `sheet.png` plus per-frame PNGs and `sheet.json` under `--output`. Open
-   `sheet.png` to judge the visual/weapon effect; use `--crop X,Y,W,H`,
-   `--scale`, `--columns`, `--frames`, `--probe-ticks` or explicit
-   `--ticks a,b,c` to adjust the view. `stitch OUT.png IN...` combines already
-   captured folders or PNGs.
+   tick, projectiles and attacker/target weapons. `sheet` probes first
+   fire/impact, captures several ticks, auto-crops to include the whole action
+   while ignoring UI strips, and writes one labelled contact sheet `sheet.png`
+   plus per-frame PNGs and `sheet.json` under `--output`. Open `sheet.png` to
+   judge the visual/weapon effect; use `--crop X,Y,W,H`, `--scale`,
+   `--columns`, `--frames`, `--shots N` (anchor on several projectile spawns),
+   `--probe-ticks` or explicit `--ticks a,b,c` to adjust the view.
+   `stitch OUT.png IN...` combines already captured folders or PNGs.
 
 4. **Tune values in the mod source.** Use `--dry-run` first and keep edits
    focused:
@@ -51,10 +54,11 @@ scratch profile, so the player's installed mod and `VERA.INI` are not changed.
    ```
 
    `set --unit <UNIT>` edits the unit section; use `--section <WEAPON>` for
-   weapon values so they are not accidentally added to the wrong section. Use
-   `--domain art` and `--file` when needed. The tool preserves encoding, BOM,
-   line endings and untouched lines, and updates the last occurrence for
-   duplicate sections.
+   weapon values. Weapon-only keys (`Damage`, `ROF`, `Burst`, `Projectile`,
+   `Warhead`, ...) are rejected on a unit section unless `--allow-mismatch` is
+   passed. Use `--domain art` and `--file` when needed. The tool preserves
+   encoding, BOM, line endings and untouched lines, and updates the last
+   occurrence for duplicate sections.
 
 5. **Re-run** `fight` and `sheet`, compare the reports/sheets, and repeat. Report
    the exact commands, changed files/values, fight metrics, and the paths of
