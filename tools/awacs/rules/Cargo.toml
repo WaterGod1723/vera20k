@@ -1,0 +1,23 @@
+[package]
+name = "awacs-rules"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "AWACS Command Helicopter simulation module: directs nearby combat vehicles"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+# tools/awacs/build_rules.py rewrites this path to the wasm-sdk checkout given
+# with --sdk before building.
+vera20k-sdk = { path = "../../../wasm-sdk/rust/vera20k-sdk" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true
+
+[workspace]
