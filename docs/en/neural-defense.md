@@ -12,10 +12,16 @@ from that file (or set `NeuralDefense=no` in a profile) to turn it off.
   `24` cells of the house's base centre (for the human player post, also of an
   outlying building, combat unit or the `AWACS` itself).
 - Own `Vehicle` and `Infantry` fighters within `40` cells of the base centre,
-  up to 26, nearest first. Once taken over, a unit stays attached while the
-  threat lasts even if it chases beyond the 40-cell leash. Aircraft, ships,
-  docked/deployed units, spies and units held by another commander layer are
-  left alone.
+  up to 26, nearest first. A unit already taken over stays attached up to `48`
+  cells while the fight lasts, so a short chase past the `40`-cell leash is not
+  dropped, but it never follows a fleeing enemy across the map. Units released
+  from the roster (or all controlled units when the threat ends) stop their
+  old Attack order; units beyond the defend circle are ordered back to the
+  base and the rest return to Area Guard. The post's anchor never follows an
+  auto-controlled defender chasing an enemy: only buildings, the AWACS,
+  manually assigned units, and own fighters within the home leash can anchor
+  an outlying defence. Aircraft, ships, docked/deployed units, spies and units
+  held by another commander layer are left alone.
 - The layer removes this think's native orders for those units and replaces
   them with neural actions: `Attack` a selected enemy, `Move` in one of eight
   compass directions, or hold / walk back inside the `18`-cell defend circle.

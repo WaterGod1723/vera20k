@@ -549,6 +549,12 @@ const DEFEND_CELLS: f32 = 18.0;
 /// Own mobile units farther than this from the base stay under the native
 /// commander, so an attack group away from home is never hijacked.
 const LEASH_CELLS: f32 = 40.0;
+/// A unit already taken over before stays attached up to this far while the
+/// fight lasts (so it can chase past the 40-cell selection leash), but never
+/// follows a fleeing enemy across the map.
+const STICKY_LEASH_CELLS: f32 = 48.0;
+/// A recalled defender walks back to this distance from the anchor.
+const RECALL_RING_CELLS: f32 = 6.0;
 /// A direction action walks this many cells per think (2 seconds).
 const DIRECTION_STEP_CELLS: f32 = 3.0;
 /// Trained switch cooldown: 3 seconds at 15 logic frames per second.
@@ -948,6 +954,16 @@ pub(crate) fn apply(
         dx * dx + dy * dy <= enemy_warning_sq
     });
     if !threat_present {
+        let mut released = Vec::new();
+        if state.post.is_some() {
+            let previous: std::collections::BTreeSet<u64> =
+                state.controlled.iter().copied().collect();
+            let keep = std::collections::BTreeSet::new();
+            push_release_orders(view, base, &previous, &keep, &mut released);
+            if !released.is_empty() {
+                orders.push_neural(released);
+            }
+        }
         state.hidden.clear();
         state.targets.clear();
         state.controlled.clear();
@@ -980,8 +996,10 @@ pub(crate) fn apply(
                 && if manual_mode {
                     manual.contains(&unit.id)
                 } else {
-                    previous_controlled.contains(&unit.id)
-                        || model::distance_sq(unit.cell, base) <= (LEASH_CELLS as i32).pow(2)
+                    model::distance_sq(unit.cell, base) <= (LEASH_CELLS as i32).pow(2)
+                        || (previous_controlled.contains(&unit.id)
+                            && model::distance_sq(unit.cell, base)
+                                <= (STICKY_LEASH_CELLS as i32).pow(2))
                 }
         })
         .filter_map(|unit| {
@@ -1002,6 +1020,14 @@ pub(crate) fn apply(
     friendlies.sort_by_key(|(_, unit)| unit.id);
     let friendlies: Vec<FriendlyUnit> = friendlies.into_iter().map(|(_, unit)| unit).collect();
     if friendlies.is_empty() {
+        let mut released = Vec::new();
+        if state.post.is_some() {
+            let keep = std::collections::BTreeSet::new();
+            push_release_orders(view, base, &previous_controlled, &keep, &mut released);
+            if !released.is_empty() {
+                orders.push_neural(released);
+            }
+        }
         state.hidden.clear();
         state.targets.clear();
         state.controlled.clear();
@@ -1037,6 +1063,11 @@ pub(crate) fn apply(
         friendlies.iter().map(|unit| unit.id).collect();
     orders.drop_commands_for_units(&controlled);
     let mut commands = Vec::with_capacity(friendlies.len());
+    if state.post.is_some() {
+        // Units dropped from the roster (too far to keep chasing, or no
+        // longer valid) must not stay on their last neural Attack order.
+        push_release_orders(view, base, &previous_controlled, &controlled, &mut commands);
+    }
     let mut targets = Vec::new();
     for (i, unit) in friendlies.iter().enumerate() {
         let action = out.actions[i];
@@ -1121,12 +1152,73 @@ pub(crate) fn apply(
     true
 }
 
+/// Order a defender that left the neural roster (threat ended, or it chased
+/// beyond the sticky leash) to stop chasing: units outside the defend circle
+/// walk back to a ring near `base`, the rest simply return to Area Guard so
+/// their own auto-acquire keeps working.
+fn push_release_orders(
+    view: &View,
+    base: (u16, u16),
+    previous: &std::collections::BTreeSet<u64>,
+    keep: &std::collections::BTreeSet<u64>,
+    commands: &mut Vec<Command>,
+) {
+    for unit in &view.own {
+        if !previous.contains(&unit.id) || keep.contains(&unit.id) {
+            continue;
+        }
+        if unit.hp == 0
+            || unit.docked
+            || unit.deployed
+            || unit.deploy_transitioning
+            || unit.invulnerable
+            || !matches!(unit.kind, Kind::Infantry | Kind::Vehicle)
+        {
+            continue;
+        }
+        if cell_distance(unit.cell, base) > DEFEND_CELLS + 1.0e-4 {
+            let dx = f32::from(unit.cell.0) - f32::from(base.0);
+            let dy = f32::from(unit.cell.1) - f32::from(base.1);
+            let dist = (dx * dx + dy * dy).sqrt().max(1.0e-6);
+            let dest = clamp_cell(
+                f32::from(base.0) + dx / dist * RECALL_RING_CELLS,
+                f32::from(base.1) + dy / dist * RECALL_RING_CELLS,
+                view.map_size,
+            );
+            commands.push(Command::Move {
+                entity_id: unit.id,
+                target_rx: dest.0,
+                target_ry: dest.1,
+            });
+        } else if !matches!(
+            unit.mission,
+            Some(MissionType::Guard | MissionType::AreaGuard)
+        ) {
+            commands.push(Command::Guard {
+                entity_id: unit.id,
+                target: None,
+            });
+        }
+    }
+}
+
 /// Where a player's neural post should centre its defence this think: the
 /// base centre while an enemy is inside its warning radius, otherwise the
 /// nearest own building or fighter that an enemy ground unit is closing on.
 /// This lets an outlying expansion or forward group be defended instead of
 /// only the main base. Returns `None` when nothing is threatened.
-fn player_threat_anchor(sim: &Simulation, view: &View, profiles: &Profiles) -> Option<(u16, u16)> {
+///
+/// Auto-controlled defenders (`ignored`) and fighters far beyond the home
+/// leash do not anchor the defence: otherwise a unit chasing a fleeing enemy
+/// would act as its own "threatened object" and keep running across the map.
+/// Manually assigned units (`manual`) still anchor anywhere.
+fn player_threat_anchor(
+    sim: &Simulation,
+    view: &View,
+    profiles: &Profiles,
+    ignored: &std::collections::BTreeSet<u64>,
+    manual: &std::collections::BTreeSet<u64>,
+) -> Option<(u16, u16)> {
     let enemies: Vec<(u16, u16)> = view
         .seen
         .iter()
@@ -1152,13 +1244,17 @@ fn player_threat_anchor(sim: &Simulation, view: &View, profiles: &Profiles) -> O
         return Some(base);
     }
     let mut best: Option<(i64, (u16, u16))> = None;
+    let home_sq = i64::from(LEASH_CELLS as u32).pow(2);
     for object in &view.own {
-        if object.hp == 0 {
+        if object.hp == 0 || ignored.contains(&object.id) {
             continue;
         }
+        let is_awacs = sim.interner().resolve(object.type_id) == "AWACS";
         let is_protected = object.kind.building()
-            || object.kind.fights()
-            || sim.interner().resolve(object.type_id) == "AWACS";
+            || is_awacs
+            || (object.kind.fights()
+                && (manual.contains(&object.id)
+                    || model::distance_sq(object.cell, base) <= home_sq as i32));
         if !is_protected {
             continue;
         }
@@ -1251,7 +1347,32 @@ pub(crate) fn run_player_posts(
             }
             continue;
         };
-        if let Some(anchor) = player_threat_anchor(sim, &view, &profiles) {
+        let (controlled_before, manual_before) = sim
+            .houses()
+            .get(&owner)
+            .map(|house| {
+                let state = house.neural_post();
+                (
+                    state
+                        .controlled
+                        .iter()
+                        .copied()
+                        .collect::<std::collections::BTreeSet<u64>>(),
+                    state
+                        .manual
+                        .iter()
+                        .copied()
+                        .collect::<std::collections::BTreeSet<u64>>(),
+                )
+            })
+            .unwrap_or_default();
+        let ignored = if manual_before.is_empty() {
+            controlled_before
+        } else {
+            std::collections::BTreeSet::new()
+        };
+        if let Some(anchor) = player_threat_anchor(sim, &view, &profiles, &ignored, &manual_before)
+        {
             view.base_center = anchor;
         }
         let mut neural = sim
@@ -1877,6 +1998,74 @@ mod tests {
         let state = sim.houses()[&owner].neural_post();
         assert_eq!(state.hidden.len(), D);
         assert_eq!(state.controlled, vec![tank]);
+    }
+
+    #[test]
+    fn a_chasing_defender_is_released_and_recalled_when_the_threat_ends() {
+        use crate::rules::ruleset::RuleSet;
+        use crate::sim::arena_fixture::{clear_ground_ini, rival_arena_with_size};
+        use crate::sim::world::FrameEffects;
+
+        let rules = RuleSet::from_ini(&clear_ground_ini(
+            "[Countries]\n0=Americans\n1=Russians\n\
+             [VehicleTypes]\n0=AWACS\n1=TANK\n\
+             [AWACS]\nStrength=240\nCost=1500\nSight=12\nSpeed=11\nOwner=Americans,Russians\nUIName=NAME:AWACS\n\
+             [TANK]\nStrength=300\nCost=700\nSight=8\nSpeed=6\nOwner=Americans,Russians\n\
+             Primary=Gun\n\
+             [Gun]\nDamage=50\nROF=30\nRange=5\nWarhead=AP\nProjectile=SHELL\n\
+             [SHELL]\nAG=yes\n\
+             [Warheads]\n0=AP\n\
+             [AP]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
+        ))
+        .unwrap();
+        let mut sim = rival_arena_with_size(&rules, 123, 96);
+        sim.intern_rule_type_ids(&rules);
+        sim.resolve_type_handles(&rules);
+        let owner = sim.interner().get("Russians").unwrap();
+        {
+            let house = sim.houses_mut_for_test().get_mut(&owner).unwrap();
+            house.set_is_human_for_test(true);
+            house.set_player_control_for_test(true);
+            house.set_base_center_for_test(Some((16, 16)));
+        }
+        sim.spawn_object("AWACS", "Russians", 17, 16, 0, &rules)
+            .unwrap();
+        let tank = sim
+            .spawn_object("TANK", "Russians", 14, 16, 0, &rules)
+            .unwrap();
+        let enemy = sim
+            .spawn_object("TANK", "Americans", 25, 16, 0, &rules)
+            .unwrap();
+
+        run_player_posts(&mut sim, &rules, &mut FrameEffects::default());
+        assert_eq!(sim.houses()[&owner].neural_post().controlled, vec![tank]);
+
+        // The defender chases a fleeing enemy far from the AWACS and the
+        // base. The enemy is close only to that controlled defender, so the
+        // chase itself must not keep the post anchored on it.
+        for (id, x) in [(tank, 50u16), (enemy, 60u16)] {
+            let entity = sim.entities_mut_for_test().get_mut(id).unwrap();
+            entity.position.set_rx_for_test(x);
+            entity.position.set_ry_for_test(16);
+        }
+        sim.session_mut_for_test().set_binary_frame_for_test(30);
+        run_player_posts(&mut sim, &rules, &mut FrameEffects::default());
+        let state = sim.houses()[&owner].neural_post();
+        assert!(
+            state.controlled.is_empty() && state.hidden.is_empty(),
+            "the far chase is no longer a base threat"
+        );
+        assert_eq!(
+            sim.entities().attack_target_of(tank),
+            None,
+            "the old Attack order was released"
+        );
+        let mission = sim.entities().mission(tank).expect("live defender");
+        assert_eq!(
+            mission.queued(),
+            crate::sim::mission::MissionId::from_known(MissionType::Move),
+            "the defender received a move back toward the base"
+        );
     }
 
     #[test]
