@@ -1195,6 +1195,14 @@ impl Simulation {
         Some(self.houses.get_mut(&owner)?.neural_post_mut())
     }
 
+    /// `owner`'s saved neural attack post state.
+    pub fn neural_attack_mut(
+        &mut self,
+        owner: InternedId,
+    ) -> Option<&mut crate::sim::commander_state::NeuralAttackState> {
+        Some(self.houses.get_mut(&owner)?.neural_attack_mut())
+    }
+
     /// The VERA commander's dice for one think: one draw of the scenario
     /// random stream (`ScenarioClass::Random`), which the AI's choices share
     /// with the triggers. The commander is the only other crate that draws

@@ -2352,8 +2352,16 @@ pub enum Command {
     /// plays on for a player the others stop hearing.
     Presence { here: bool, reached: u32 },
     /// Experimental neural command post: toggle the player's manual defender
-    /// roster (`post_id` is the player's AWACS or radar building too).
+    /// or attacker roster (`post_id` is the player's AWACS, radar building or
+    /// Attack Command Helicopter).
     NeuralAssign { post_id: u64, unit_ids: Vec<u64> },
+    /// Experimental neural attack layer: set the attack centre of the
+    /// player's Attack Command Helicopter (`post_id`).
+    NeuralAttackCenter {
+        post_id: u64,
+        target_rx: u16,
+        target_ry: u16,
+    },
 }
 
 /// A local selection clears first, removes individual members, then
@@ -2462,7 +2470,8 @@ impl Command {
             | Self::DropshipDraft { .. }
             | Self::HandOver { .. }
             | Self::Presence { .. }
-            | Self::NeuralAssign { .. } => [None, None],
+            | Self::NeuralAssign { .. }
+            | Self::NeuralAttackCenter { .. } => [None, None],
         };
         ids.into_iter().flatten()
     }
@@ -2530,7 +2539,8 @@ impl Command {
             | Self::DropshipDraft { .. }
             | Self::HandOver { .. }
             | Self::Presence { .. }
-            | Self::NeuralAssign { .. } => true,
+            | Self::NeuralAssign { .. }
+            | Self::NeuralAttackCenter { .. } => true,
         }
     }
 

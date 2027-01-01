@@ -94,9 +94,10 @@ command, so it is replayable and kept in saves.
 | enemy slots | seen mobile enemies, top 26 by threat then id, sorted by id |
 | types | `aircraft, anti_air, artillery, infantry, tank` buckets |
 
-Type buckets are inferred from `Kind`, air/ground reach, splash and speed; value
-is `cost / 300` clamped to the trained mobile range `1..8`; threat is the
-trained per-bucket base scaled by health. Speed, range and damage are
+Type buckets are inferred from `Kind`, air/ground reach, splash and speed; base
+value is `cost / 300` clamped to the trained mobile range `1..8`, multiplied by
+veterancy (Rookie x1, Veteran x2, Elite x3); threat is the trained per-bucket
+base scaled by health. Speed, range and damage are
 calibrated from the VERA profile (`Speed/6`, reach in cells, and fire rate per
 1000 frames). These are approximations: VERA unit stats are richer than the
 toy training unit set, so this is a qualitative trial, not a bit-exact port of
@@ -112,3 +113,39 @@ the Python battle.
   real commander think with `NeuralDefense` off and on, and checks repeatable
   recurrent state.
 - The 668 `sim::vera_commander` tests pass with the layer compiled in.
+
+## Attack Command Helicopter (`ATTACK_AWACS`)
+
+The AWACS mod also adds an **Attack Command Helicopter** (`ATTACK_AWACS`),
+the offensive counterpart of the `AWACS` command post. A human house that owns
+an operational `ATTACK_AWACS` runs the trained attacker v15 cont1 policy every
+30 frames (2 seconds) for its local combat units:
+
+- **Attack centre:** with only the attack helicopter selected, click the map
+  to designate the attack centre. The default is the helicopter's current
+  cell, and the centre is cleared when the helicopter is lost or sold. The
+  centre is a player command (`Command::NeuralAttackCenter`) and is saved in
+  `HouseState::neural_attack.center`.
+- **Roster:** automatic mode takes own mobile units within 40 cells of the
+  attack centre (sticky up to 48 cells). Box-select own units and left-click the
+  attack helicopter to toggle a manual roster, just like the defense post; a
+  non-empty roster takes exactly those units regardless of distance. Both
+  post types keep separate rosters and separate recurrent state.
+- **Behaviour:** targets in the 24-cell attack radius are attacked with
+  `Attack`, direction actions issue a 3-cell `Move`, and `Noop` either advances
+  a unit toward the 18-cell ring around the attack centre or holds it on
+  `Guard`. When no target is inside the radius, controlled units march to the
+  centre ring and hold there. Released units return to `Guard`.
+- **Targets:** visible enemy mobile units and structures are both input, with
+  structures marked in the structure feature and given zero threat and no
+  type one-hot, matching training. Enemy slots are the top 26 by threat then
+  id, sorted by id.
+- **Model:** 276,393 `f32` values (1,105,572 bytes) embedded from
+  `src/sim/vera_commander/neural_attack_weights.bin`, exported from
+  `runs/warning_attacker_shaped20_v15_cont1_league_reward_500k/model.pt`.
+  It uses schema 2 observations: own 19 features (including value and target
+  slot position) and opponent 17 features (including focus count and nearest
+  attacker distance), plus the same transformer + GRU + target/direction
+  heads. Parity is checked by `neural_attack::tests::matches_pytorch_reference_probe`.
+- **Links:** controlled units show the same cyan links as the defense post; an
+  amber line joins the helicopter to its designated attack centre.

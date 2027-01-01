@@ -584,6 +584,30 @@ fn dispatch_context_order_in_sim(
         }
     }
 
+    // Experimental neural attack helicopter: with only own Attack Command
+    // Helicopter(s) selected, a ground/object click designates their attack
+    // centre instead of moving the unarmed helicopter.
+    if resolved.modifier == OrderModifier::Normal
+        && resolved.order_mode == OrderMode::Move
+        && !acc.selected_units.is_empty()
+        && resolved
+            .current_objects
+            .iter()
+            .all(|&id| own_attack_post(sim, click.owner_id, id))
+        && let Some(post_id) = resolved.current_objects.first().copied()
+    {
+        acc.queued.push(CommandEnvelope::new(
+            click.owner_id,
+            resolved.execute_tick,
+            Command::NeuralAttackCenter {
+                post_id,
+                target_rx: resolved.target_rx,
+                target_ry: resolved.target_ry,
+            },
+        ));
+        return acc.take_finish(resolved.speaker_id, false);
+    }
+
     if let Some(early) = dispatch_head_or_empty_selection(
         sim,
         &control,
@@ -655,8 +679,15 @@ fn own_neural_post(sim: &Simulation, rules: &RuleSet, owner: InternedId, id: u64
     }
     let name = sim.interner().resolve(entity.type_ref());
     name == "AWACS"
+        || name == "ATTACK_AWACS"
         || (entity.category().is_structure()
             && rules.object(name).is_some_and(|object| object.radar))
+}
+
+fn own_attack_post(sim: &Simulation, owner: InternedId, id: u64) -> bool {
+    sim.entities().get(id).is_some_and(|entity| {
+        entity.owner() == owner && sim.interner().resolve(entity.type_ref()) == "ATTACK_AWACS"
+    })
 }
 
 fn foot_shrouded(

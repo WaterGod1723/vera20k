@@ -838,6 +838,29 @@ pub struct NeuralDefenseState {
     pub manual: Vec<u64>,
 }
 
+/// Serialized state of the experimental neural attack layer hosted by the
+/// Attack Command Helicopter (`ATTACK_AWACS`). Same layout as the defense
+/// post plus the player-designated attack centre.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NeuralAttackState {
+    #[serde(default)]
+    pub hidden: Vec<u32>,
+    #[serde(default)]
+    pub targets: Vec<(u64, u64, u32)>,
+    #[serde(default)]
+    pub next_think: u32,
+    #[serde(default)]
+    pub post: Option<u64>,
+    #[serde(default)]
+    pub controlled: Vec<u64>,
+    /// Human player manually assigned attackers (empty = automatic).
+    #[serde(default)]
+    pub manual: Vec<u64>,
+    /// Player-designated attack centre; the helicopter's own cell when unset.
+    #[serde(default)]
+    pub center: Option<(u16, u16)>,
+}
+
 /// The commander's memory and plans, saved with its house.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CommanderState {

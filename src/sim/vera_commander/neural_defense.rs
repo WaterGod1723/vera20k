@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 
 use crate::rules::mission_data::MissionType;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::combat::veterancy::VeterancyRank;
 use crate::sim::command::Command;
 use crate::sim::commander_state::NeuralDefenseState;
 use crate::sim::intern::InternedId;
@@ -23,20 +24,20 @@ use super::army::Orders;
 use super::model::{self, Kind, Profile, Profiles};
 use super::view::{Own, Seen, View};
 
-const F: usize = 26;
-const E: usize = 26;
+pub(crate) const F: usize = 26;
+pub(crate) const E: usize = 26;
 const DF: usize = 18;
 const DE: usize = 15;
 const DG: usize = 8;
-const D: usize = 96;
+pub(crate) const D: usize = 96;
 const HD: usize = 24;
 const HEADS: usize = 4;
 const FF: usize = 192;
 const LAYERS: usize = 2;
-const NDIR: usize = 8;
-const NACT: usize = E + 1 + NDIR;
-const T: usize = F + E + 1;
-const NEG_INF: f32 = -1.0e9;
+pub(crate) const NDIR: usize = 8;
+pub(crate) const NACT: usize = E + 1 + NDIR;
+pub(crate) const T: usize = F + E + 1;
+pub(crate) const NEG_INF: f32 = -1.0e9;
 
 static WEIGHT_BYTES: &[u8] = include_bytes!("neural_defense_weights.bin");
 static MODEL: OnceLock<Model> = OnceLock::new();
@@ -543,26 +544,26 @@ pub(crate) fn forward(
 
 /// Cells from the base centre that correspond to the trained warning radius
 /// of 20 model units. Also the trained target zone (`inside`).
-const WARNING_CELLS: f32 = 24.0;
+pub(crate) const WARNING_CELLS: f32 = 24.0;
 /// Cells from the base centre matching the trained defend radius of 15.
-const DEFEND_CELLS: f32 = 18.0;
+pub(crate) const DEFEND_CELLS: f32 = 18.0;
 /// Own mobile units farther than this from the base stay under the native
 /// commander, so an attack group away from home is never hijacked.
-const LEASH_CELLS: f32 = 40.0;
+pub(crate) const LEASH_CELLS: f32 = 40.0;
 /// A unit already taken over before stays attached up to this far while the
 /// fight lasts (so it can chase past the 40-cell selection leash), but never
 /// follows a fleeing enemy across the map.
-const STICKY_LEASH_CELLS: f32 = 48.0;
+pub(crate) const STICKY_LEASH_CELLS: f32 = 48.0;
 /// A recalled defender walks back to this distance from the anchor.
 const RECALL_RING_CELLS: f32 = 6.0;
 /// A direction action walks this many cells per think (2 seconds).
-const DIRECTION_STEP_CELLS: f32 = 3.0;
+pub(crate) const DIRECTION_STEP_CELLS: f32 = 3.0;
 /// Trained switch cooldown: 3 seconds at 15 logic frames per second.
-const SWITCH_FRAMES: u32 = 45;
-const UPGRADE_THRESHOLD: f32 = 1.5;
+pub(crate) const SWITCH_FRAMES: u32 = 45;
+pub(crate) const UPGRADE_THRESHOLD: f32 = 1.5;
 /// Training episode length used by the `t / max_time` global feature.
-const TRAINED_MATCH_SECONDS: f32 = 180.0;
-const LOGIC_FPS: f32 = 15.0;
+pub(crate) const TRAINED_MATCH_SECONDS: f32 = 180.0;
+pub(crate) const LOGIC_FPS: f32 = 15.0;
 
 /// Type bucket order must match the Python harness's sorted mobile type names:
 /// `aircraft, anti_air, artillery, infantry, tank`.
@@ -576,11 +577,11 @@ pub(crate) enum Bucket {
 }
 
 impl Bucket {
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         self as usize
     }
 
-    fn base_threat(self) -> f32 {
+    pub(crate) fn base_threat(self) -> f32 {
         match self {
             Self::Aircraft => 4.0,
             Self::AntiAir => 2.0,
@@ -591,7 +592,7 @@ impl Bucket {
     }
 }
 
-fn classify(kind: Kind, profile: &Profile) -> Bucket {
+pub(crate) fn classify(kind: Kind, profile: &Profile) -> Bucket {
     match kind {
         Kind::Air => Bucket::Aircraft,
         Kind::Infantry => {
@@ -615,7 +616,7 @@ fn classify(kind: Kind, profile: &Profile) -> Bucket {
 
 /// Shot damage equivalent, calibrated so a tank's gun lands near the trained
 /// per-shot value. `Profile::vs_*` counts damage per 1000 frames.
-fn shot_damage(profile: &Profile) -> f32 {
+pub(crate) fn shot_damage(profile: &Profile) -> f32 {
     let rate = profile
         .vs_ground
         .iter()
@@ -630,12 +631,18 @@ fn shot_damage(profile: &Profile) -> f32 {
 
 /// Training-scale speed (model units per second); the observation divides by
 /// `speed_scale = 3`.
-fn model_speed(profile: &Profile) -> f32 {
+pub(crate) fn model_speed(profile: &Profile) -> f32 {
     (profile.speed.max(0) as f32 / 6.0).min(3.0)
 }
 
-fn model_value(profile: &Profile) -> f32 {
-    (profile.cost.max(0) as f32 / 300.0).clamp(1.0, 8.0)
+pub(crate) fn model_value(profile: &Profile, rank: VeterancyRank) -> f32 {
+    let base = (profile.cost.max(0) as f32 / 300.0).clamp(1.0, 8.0);
+    let multiplier = match rank {
+        VeterancyRank::Rookie => 1.0,
+        VeterancyRank::Veteran => 2.0,
+        VeterancyRank::Elite => 3.0,
+    };
+    base * multiplier
 }
 
 #[derive(Clone, Debug)]
@@ -656,7 +663,12 @@ pub(crate) struct FriendlyUnit {
 }
 
 impl FriendlyUnit {
-    fn from_own(unit: &Own, profile: &Profile, assigned: Option<(u64, u32)>) -> Self {
+    pub(crate) fn from_own(
+        unit: &Own,
+        profile: &Profile,
+        assigned: Option<(u64, u32)>,
+        rank: VeterancyRank,
+    ) -> Self {
         let bucket = classify(unit.kind, profile);
         let max_hp = profile.hp.max(1) as f32;
         let range = profile
@@ -680,7 +692,7 @@ impl FriendlyUnit {
             ),
             mission: unit.mission,
             bucket,
-            value: model_value(profile),
+            value: model_value(profile, rank),
         }
     }
 }
@@ -700,7 +712,12 @@ pub(crate) struct EnemyUnit {
 }
 
 impl EnemyUnit {
-    fn from_seen(seen: &Seen, profile: &Profile, base: (u16, u16)) -> Self {
+    pub(crate) fn from_seen(
+        seen: &Seen,
+        profile: &Profile,
+        base: (u16, u16),
+        rank: VeterancyRank,
+    ) -> Self {
         let bucket = classify(seen.kind, profile);
         let max_hp = profile.hp.max(1) as f32;
         let hp_ratio = (seen.hp as f32 / max_hp).clamp(0.0, 1.0);
@@ -722,7 +739,7 @@ impl EnemyUnit {
             threat: bucket.base_threat() * (0.5 + 0.5 * hp_ratio),
             in_zone,
             bucket,
-            value: model_value(profile),
+            value: model_value(profile, rank),
         }
     }
 }
@@ -736,20 +753,20 @@ pub(crate) struct Encoded {
     pub action_mask: Vec<bool>,
 }
 
-fn can_attack(bucket: Bucket, air: bool) -> bool {
+pub(crate) fn can_attack(bucket: Bucket, air: bool) -> bool {
     // Matches the trained unit types: only anti-air fires at aircraft, and
     // every other bucket fires at ground targets.
     (bucket == Bucket::AntiAir) == air
 }
 
-fn model_pos(cell: (u16, u16), base: (u16, u16)) -> (f32, f32) {
+pub(crate) fn model_pos(cell: (u16, u16), base: (u16, u16)) -> (f32, f32) {
     let scale = 20.0 / WARNING_CELLS;
     let x = (f32::from(cell.0) - f32::from(base.0)) * scale;
     let y = (f32::from(cell.1) - f32::from(base.1)) * scale;
     (x, y)
 }
 
-fn cell_distance(a: (u16, u16), b: (u16, u16)) -> f32 {
+pub(crate) fn cell_distance(a: (u16, u16), b: (u16, u16)) -> f32 {
     let dx = f32::from(a.0) - f32::from(b.0);
     let dy = f32::from(a.1) - f32::from(b.1);
     (dx * dx + dy * dy).sqrt()
@@ -913,7 +930,7 @@ fn protected_hp_ratio(view: &View, profiles: &Profiles) -> f32 {
     best.map_or(1.0, |(_, ratio)| ratio)
 }
 
-fn clamp_cell(x: f32, y: f32, map_size: (u16, u16)) -> (u16, u16) {
+pub(crate) fn clamp_cell(x: f32, y: f32, map_size: (u16, u16)) -> (u16, u16) {
     let cx = x
         .round()
         .clamp(0.0, f32::from(map_size.0.saturating_sub(1))) as u16;
@@ -927,6 +944,7 @@ fn clamp_cell(x: f32, y: f32, map_size: (u16, u16)) -> (u16, u16) {
 /// over any units. Does nothing (and clears recurrent state) unless an enemy
 /// combat unit is inside the neural warning radius.
 pub(crate) fn apply(
+    sim: &Simulation,
     view: &View,
     profiles: &Profiles,
     state: &mut NeuralDefenseState,
@@ -944,7 +962,13 @@ pub(crate) fn apply(
         .filter_map(|seen| {
             profiles
                 .get(seen.type_id)
-                .map(|profile| EnemyUnit::from_seen(seen, profile, base))
+                .map(|profile| {
+                    let rank = sim
+                        .entities()
+                        .get(seen.id)
+                        .map_or(VeterancyRank::Rookie, |e| e.veterancy.rank_kind());
+                    EnemyUnit::from_seen(seen, profile, base, rank)
+                })
         })
         .collect();
     let enemy_total = enemies.len();
@@ -993,6 +1017,7 @@ pub(crate) fn apply(
                 && !unit.invulnerable
                 && !orders.held(unit.id)
                 && state.post != Some(unit.id)
+                && sim.interner().resolve(unit.type_id) != "ATTACK_AWACS"
                 && if manual_mode {
                     manual.contains(&unit.id)
                 } else {
@@ -1011,7 +1036,14 @@ pub(crate) fn apply(
             };
             Some((
                 key,
-                FriendlyUnit::from_own(unit, profile, previous.get(&unit.id).copied()),
+                FriendlyUnit::from_own(
+                    unit,
+                    profile,
+                    previous.get(&unit.id).copied(),
+                    sim.entities()
+                        .get(unit.id)
+                        .map_or(VeterancyRank::Rookie, |e| e.veterancy.rank_kind()),
+                ),
             ))
         })
         .collect();
@@ -1384,7 +1416,7 @@ pub(crate) fn run_player_posts(
         neural.post = Some(post);
         let mut orders = Orders::new(owner, sim.session().tick(), frame);
         let mut log = Vec::new();
-        apply(&view, &profiles, &mut neural, &mut orders, &mut log);
+        apply(sim, &view, &profiles, &mut neural, &mut orders, &mut log);
         neural.next_think = frame.saturating_add(PLAYER_POST_INTERVAL);
         let groups = orders.into_groups();
         if let Some(state) = sim.neural_post_mut(owner) {

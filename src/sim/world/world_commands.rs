@@ -502,18 +502,29 @@ impl Simulation {
                 return Err(CommandRefusal::Other);
             }
             let entities = &self.substrate.entities;
-            let post_ok = entities.get(*post_id).is_some_and(|entity| {
+            enum Post {
+                Defense,
+                Attack,
+            }
+            let post = entities.get(*post_id).and_then(|entity| {
                 if entity.owner() != owner {
-                    return false;
+                    return None;
                 }
                 let name = self.interner.resolve(entity.type_ref());
-                name == "AWACS"
+                if name == "ATTACK_AWACS" {
+                    Some(Post::Attack)
+                } else if name == "AWACS"
                     || (entity.category().is_structure()
                         && rules.object(name).is_some_and(|object| object.radar))
+                {
+                    Some(Post::Defense)
+                } else {
+                    None
+                }
             });
-            if !post_ok {
+            let Some(post) = post else {
                 return Err(CommandRefusal::Other);
-            }
+            };
             let valid: Vec<u64> = unit_ids
                 .iter()
                 .copied()
@@ -525,7 +536,10 @@ impl Simulation {
                                 crate::map::entities::EntityCategory::Infantry
                                     | crate::map::entities::EntityCategory::Unit
                             )
-                            && self.interner.resolve(entity.type_ref()) != "AWACS"
+                            && !matches!(
+                                self.interner.resolve(entity.type_ref()),
+                                "AWACS" | "ATTACK_AWACS"
+                            )
                     })
                 })
                 .collect();
@@ -533,7 +547,10 @@ impl Simulation {
                 return Ok(());
             }
             let house = self.houses.get_mut(&owner).ok_or(CommandRefusal::Other)?;
-            let manual = &mut house.neural_post_mut().manual;
+            let manual = match post {
+                Post::Defense => &mut house.neural_post_mut().manual,
+                Post::Attack => &mut house.neural_attack_mut().manual,
+            };
             let all_assigned = valid.iter().all(|id| manual.contains(id));
             if all_assigned {
                 manual.retain(|id| !valid.contains(id));
@@ -543,6 +560,37 @@ impl Simulation {
                         manual.push(id);
                     }
                 }
+            }
+            return Ok(());
+        }
+        if let Command::NeuralAttackCenter {
+            post_id,
+            target_rx,
+            target_ry,
+        } = cmd
+        {
+            let owner = self
+                .interner
+                .key_id(command_owner)
+                .ok_or(CommandRefusal::Other)?;
+            let house = self.houses.get(&owner).ok_or(CommandRefusal::Other)?;
+            if !house.is_human() || house.is_defeated() {
+                return Err(CommandRefusal::Other);
+            }
+            let post_ok = self.substrate.entities.get(*post_id).is_some_and(|entity| {
+                entity.owner() == owner
+                    && self.interner.resolve(entity.type_ref()) == "ATTACK_AWACS"
+            });
+            if !post_ok {
+                return Err(CommandRefusal::Other);
+            }
+            let house = self.houses.get_mut(&owner).ok_or(CommandRefusal::Other)?;
+            let state = house.neural_attack_mut();
+            let center = (*target_rx, *target_ry);
+            if state.center != Some(center) {
+                state.center = Some(center);
+                state.hidden.clear();
+                state.targets.clear();
             }
             return Ok(());
         }
@@ -626,6 +674,7 @@ impl Simulation {
             | Command::HandOver { .. }
             | Command::Presence { .. }
             | Command::NeuralAssign { .. }
+            | Command::NeuralAttackCenter { .. }
             | Command::RemovePlayer { .. } => self.apply_session_and_diplomacy_command(
                 ctx,
                 cmd,

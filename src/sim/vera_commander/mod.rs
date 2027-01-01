@@ -33,6 +33,7 @@ mod crew_plan;
 mod groups;
 mod harvester_route;
 mod mirage;
+mod neural_attack;
 mod neural_defense;
 pub(crate) mod model;
 pub(crate) mod paradrop;
@@ -236,7 +237,8 @@ pub fn run_vera_commanders(
     effects: &mut FrameEffects<'_>,
 ) -> bool {
     let frame = sim.session().battle_frame();
-    let player_post_spawned = neural_defense::run_player_posts(sim, rules, effects);
+    let player_post_spawned = neural_defense::run_player_posts(sim, rules, effects)
+        | neural_attack::run_player_attack_posts(sim, rules, effects);
     let due: Vec<_> = sim
         .houses()
         .order()
@@ -1238,6 +1240,7 @@ fn think_with_cache(
     }
     if controls_forces && tuning.neural_defense {
         neural_defense::apply(
+            sim,
             &view,
             profiles,
             &mut state.neural,
