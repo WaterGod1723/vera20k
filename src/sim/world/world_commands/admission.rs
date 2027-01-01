@@ -670,7 +670,8 @@ fn resolve_command_subject<'a>(
         Command::Select { .. }
         | Command::SelectGesture { .. }
         | Command::MoveFlash { .. }
-        | Command::AssignControlGroup { .. } => CommandSubject::Local,
+        | Command::AssignControlGroup { .. }
+        | Command::NeuralAssign { .. } => CommandSubject::Local,
     }
 }
 

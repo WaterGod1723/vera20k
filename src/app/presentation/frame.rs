@@ -982,11 +982,7 @@ impl ObjectRecord {
             unit_death_counter: hot.unit_death_counter(),
             foot_occupation_enabled: hot.foot_occupation_enabled_flag(),
             on_carryall: entity.is_on_carryall(),
-            parasite_infested: at
-                .sim
-                .entities()
-                .parasite(entity.stable_id())
-                .is_infested(),
+            parasite_infested: at.sim.entities().parasite(entity.stable_id()).is_infested(),
             turret_anim_frame: hot.turret_anim_frame(),
             health: hot.health(),
             veterancy: entity.veterancy,
@@ -1677,6 +1673,7 @@ impl ObjectRecord {
         self.selected
             || self.capture_manager.is_some()
             || self.hud.controller().is_some()
+            || self.hud.neural_link()
             || self.airstrike_designation().is_some()
             || self.place.psychically_detected
     }

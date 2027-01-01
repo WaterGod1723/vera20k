@@ -547,6 +547,10 @@ pub struct BrainTuning {
     /// factory can build one of them; else what the fight model picks.
     /// Empty: no such limit.
     pub favor_units: Vec<String>,
+    /// Experimental: let the bundled AWACS defender v13 model lead local base
+    /// defenders while enemies are inside the neural warning radius
+    /// (`vera_commander::neural_defense`). Off by default.
+    pub neural_defense: bool,
     /// For test opponents: it never attacks; its army stays home and
     /// defends its base.
     pub turtle: bool,
@@ -662,6 +666,7 @@ impl Default for BrainTuning {
             team_command: false,
             expand_early: false,
             favor_units: Vec::new(),
+            neural_defense: false,
             turtle: false,
         }
     }
@@ -803,6 +808,7 @@ impl BrainTuning {
                         .collect()
                 })
                 .unwrap_or_default(),
+            neural_defense: section.read_bool("NeuralDefense", default.neural_defense),
             turtle: section.read_bool("Turtle", default.turtle),
         }
     }

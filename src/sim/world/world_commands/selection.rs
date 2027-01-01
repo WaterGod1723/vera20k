@@ -399,9 +399,7 @@ pub fn object_is_selectable(
     let Some(entity) = entities.get(stable_id) else {
         return false;
     };
-    if !entity.category().is_structure()
-        && entity.lift().swap_active()
-    {
+    if !entity.category().is_structure() && entity.lift().swap_active() {
         return false;
     }
     if session.current_house().is_some_and(|house| {

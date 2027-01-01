@@ -33,6 +33,7 @@ mod crew_plan;
 mod groups;
 mod harvester_route;
 mod mirage;
+mod neural_defense;
 pub(crate) mod model;
 pub(crate) mod paradrop;
 mod power_margin;
@@ -235,6 +236,7 @@ pub fn run_vera_commanders(
     effects: &mut FrameEffects<'_>,
 ) -> bool {
     let frame = sim.session().battle_frame();
+    let player_post_spawned = neural_defense::run_player_posts(sim, rules, effects);
     let due: Vec<_> = sim
         .houses()
         .order()
@@ -263,7 +265,8 @@ pub fn run_vera_commanders(
         })
         .collect();
     if due.is_empty() {
-        return army::specialists::between(sim, rules, effects, &[])
+        return player_post_spawned
+            | army::specialists::between(sim, rules, effects, &[])
             | mirage::respond(sim, rules, effects);
     }
     // Alliance-level team coordination runs before individual thinks so all
@@ -316,7 +319,7 @@ pub fn run_vera_commanders(
         cache.keep(profiles);
         *sim.commander_profiles_mut()
             .get_or_insert_with(ProfilesCache::default) = cache;
-        return false;
+        return player_post_spawned;
     }
 
     // Shared read-only per-frame snapshots rebuilt in-place once for all due houses.
@@ -457,7 +460,8 @@ pub fn run_vera_commanders(
     cache.keep(profiles);
     *sim.commander_profiles_mut()
         .get_or_insert_with(ProfilesCache::default) = cache;
-    spawned | army::specialists::between(sim, rules, effects, &due_owners)
+    spawned | player_post_spawned
+        | army::specialists::between(sim, rules, effects, &due_owners)
         | mirage::respond(sim, rules, effects)
 }
 
@@ -1231,6 +1235,15 @@ fn think_with_cache(
                 &mut log,
             );
         }
+    }
+    if controls_forces && tuning.neural_defense {
+        neural_defense::apply(
+            &view,
+            profiles,
+            &mut state.neural,
+            &mut orders,
+            &mut log,
+        );
     }
     army::captured_sites::sell_captures(
         sim, rules, &view, profiles, &mut state.army, &mut orders, sell_captures,

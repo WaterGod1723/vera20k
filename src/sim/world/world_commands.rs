@@ -301,13 +301,13 @@ impl Simulation {
 
     fn plays_per_factory<'k>(&self, rules: &RuleSet, owner: impl Into<InternKey<'k>>) -> bool {
         rules.general.per_factory_queues
-            && self
-                .interner
-                .key_id(owner.into())
-                .is_some_and(|owner| {
-                    super::owner_is_human(&self.session, &self.houses, owner)
-                        && self.houses.get(&owner).is_some_and(|house| !house.bot_seat())
-                })
+            && self.interner.key_id(owner.into()).is_some_and(|owner| {
+                super::owner_is_human(&self.session, &self.houses, owner)
+                    && self
+                        .houses
+                        .get(&owner)
+                        .is_some_and(|house| !house.bot_seat())
+            })
     }
 
     fn cameo_at_factory<'k>(
@@ -491,7 +491,62 @@ impl Simulation {
         overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
         frame_effects: &mut FrameEffects<'_>,
     ) -> Result<(), CommandRefusal> {
-        let admitted = self.admit_and_decode_command(sender, command_owner.into(), cmd, rules)?;
+        let command_owner = command_owner.into();
+        if let Command::NeuralAssign { post_id, unit_ids } = cmd {
+            let owner = self
+                .interner
+                .key_id(command_owner)
+                .ok_or(CommandRefusal::Other)?;
+            let house = self.houses.get(&owner).ok_or(CommandRefusal::Other)?;
+            if !house.is_human() || house.is_defeated() {
+                return Err(CommandRefusal::Other);
+            }
+            let entities = &self.substrate.entities;
+            let post_ok = entities.get(*post_id).is_some_and(|entity| {
+                if entity.owner() != owner {
+                    return false;
+                }
+                let name = self.interner.resolve(entity.type_ref());
+                name == "AWACS"
+                    || (entity.category().is_structure()
+                        && rules.object(name).is_some_and(|object| object.radar))
+            });
+            if !post_ok {
+                return Err(CommandRefusal::Other);
+            }
+            let valid: Vec<u64> = unit_ids
+                .iter()
+                .copied()
+                .filter(|id| {
+                    entities.get(*id).is_some_and(|entity| {
+                        entity.owner() == owner
+                            && matches!(
+                                entity.category(),
+                                crate::map::entities::EntityCategory::Infantry
+                                    | crate::map::entities::EntityCategory::Unit
+                            )
+                            && self.interner.resolve(entity.type_ref()) != "AWACS"
+                    })
+                })
+                .collect();
+            if valid.is_empty() {
+                return Ok(());
+            }
+            let house = self.houses.get_mut(&owner).ok_or(CommandRefusal::Other)?;
+            let manual = &mut house.neural_post_mut().manual;
+            let all_assigned = valid.iter().all(|id| manual.contains(id));
+            if all_assigned {
+                manual.retain(|id| !valid.contains(id));
+            } else {
+                for id in valid {
+                    if !manual.contains(&id) {
+                        manual.push(id);
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let admitted = self.admit_and_decode_command(sender, command_owner, cmd, rules)?;
         let cmd = admitted.cmd.as_ref();
         let ctx = &admitted.ctx;
         let mut skip_postlude = false;
@@ -570,6 +625,7 @@ impl Simulation {
             | Command::Ally { .. }
             | Command::HandOver { .. }
             | Command::Presence { .. }
+            | Command::NeuralAssign { .. }
             | Command::RemovePlayer { .. } => self.apply_session_and_diplomacy_command(
                 ctx,
                 cmd,
@@ -2752,7 +2808,10 @@ impl Simulation {
                             return None;
                         }
                         if crate::sim::superweapon::invulnerability::is_invulnerable(
-                            self.substrate.entities.invulnerability(*target_building_id).as_ref(),
+                            self.substrate
+                                .entities
+                                .invulnerability(*target_building_id)
+                                .as_ref(),
                             self.session.binary_frame(),
                         ) {
                             return None;

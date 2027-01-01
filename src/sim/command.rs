@@ -54,11 +54,7 @@ pub const MEGAMISSION_STAGE_CAPACITY: usize = 0x100;
 /// (`0x0064CBF4..0x0064CC3D`). `DoList::dispatch` stages native and semantic
 /// entries alike through this owner. Local OutList admission is a separate
 /// boundary. Source: original gamemd.exe instructions.
-pub fn stage_megamission<T: Clone>(
-    stage: &mut Vec<T>,
-    command: &T,
-    capacity: usize,
-) -> bool {
+pub fn stage_megamission<T: Clone>(stage: &mut Vec<T>, command: &T, capacity: usize) -> bool {
     if stage.len() >= capacity {
         return false;
     }
@@ -1057,8 +1053,9 @@ impl ModuleMessageRecord {
         }
         let payload = &record.payload()[..usize::from(VERA_MODULE_MESSAGE_PAYLOAD_LEN)];
         let (source, len) = (payload[0], usize::from(payload[1]));
-        let valid_source =
-            source <= 1 || (MODULE_MESSAGE_MOD_LAYER_BASE..MODULE_MESSAGE_MOD_LAYER_BASE + 32).contains(&source);
+        let valid_source = source <= 1
+            || (MODULE_MESSAGE_MOD_LAYER_BASE..MODULE_MESSAGE_MOD_LAYER_BASE + 32)
+                .contains(&source);
         if !valid_source || len > MODULE_MESSAGE_BYTES || payload[2 + len..].iter().any(|&b| b != 0)
         {
             return None;
@@ -2354,6 +2351,9 @@ pub enum Command {
     /// the match. It says so by itself every few seconds, for the computer
     /// plays on for a player the others stop hearing.
     Presence { here: bool, reached: u32 },
+    /// Experimental neural command post: toggle the player's manual defender
+    /// roster (`post_id` is the player's AWACS or radar building too).
+    NeuralAssign { post_id: u64, unit_ids: Vec<u64> },
 }
 
 /// A local selection clears first, removes individual members, then
@@ -2461,7 +2461,8 @@ impl Command {
             | Self::DropshipLoadout { .. }
             | Self::DropshipDraft { .. }
             | Self::HandOver { .. }
-            | Self::Presence { .. } => [None, None],
+            | Self::Presence { .. }
+            | Self::NeuralAssign { .. } => [None, None],
         };
         ids.into_iter().flatten()
     }
@@ -2528,7 +2529,8 @@ impl Command {
             | Self::DropshipLoadout { .. }
             | Self::DropshipDraft { .. }
             | Self::HandOver { .. }
-            | Self::Presence { .. } => true,
+            | Self::Presence { .. }
+            | Self::NeuralAssign { .. } => true,
         }
     }
 

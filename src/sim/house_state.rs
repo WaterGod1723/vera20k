@@ -693,6 +693,10 @@ pub struct HouseState {
     /// An older save has no commander and continues with its original teams.
     #[serde(default)]
     vera_commander: Option<Box<crate::sim::commander_state::CommanderState>>,
+    /// Experimental player neural command post state (`NeuralDefense=` for a
+    /// human house that owns an operational `Radar=yes` building).
+    #[serde(default)]
+    neural_post: crate::sim::commander_state::NeuralDefenseState,
     // In action playback retain the controller's seat rules and its public
     // last-stand order, with no private model, strategy or route history.
     #[serde(skip)]
@@ -2008,6 +2012,18 @@ impl HouseState {
     /// of the match's global AI triggers.
     pub fn plays_commander(&self) -> bool {
         !self.is_human && (self.vera_commander.is_some() || self.recorded_commander.is_some())
+    }
+
+    /// Experimental neural command post state of a human house.
+    #[inline]
+    pub fn neural_post(&self) -> &crate::sim::commander_state::NeuralDefenseState {
+        &self.neural_post
+    }
+
+    /// Mutable neural command post state while its house is stepped.
+    #[inline]
+    pub fn neural_post_mut(&mut self) -> &mut crate::sim::commander_state::NeuralDefenseState {
+        &mut self.neural_post
     }
 
     /// The recorded last stand of a house whose commander's actions play back.
@@ -4050,6 +4066,7 @@ impl HouseState {
             personality: None,
             ai_profile: crate::rules::vera_ai::AiProfile::Original,
             vera_commander: Default::default(),
+            neural_post: Default::default(),
             recorded_commander: None,
             legacy_crate_entry: false,
             bench_handicap: BenchHandicap::default(),

@@ -255,7 +255,9 @@ fn stock_captive_force_attack_death_reduces_overload_then_the_controller_settles
             .entities()
             .get_with_core(scene.mind())
             .expect("ordinary captive destruction must precede fatal overload");
-        assert!(controller_core.status().is_object_alive() && controller_core.health().current() > 0);
+        assert!(
+            controller_core.status().is_object_alive() && controller_core.health().current() > 0
+        );
         for shot in shots.iter().filter(|shot| {
             shot.attacker_id == attacker && shot.target == TargetKind::Entity(victim)
         }) {
@@ -289,10 +291,14 @@ fn stock_captive_force_attack_death_reduces_overload_then_the_controller_settles
             flight.push_back(format!(
                 "frame={} target={:?} shooter={:?} bullets={:?}",
                 scene.simulation().session().binary_frame() - 1,
-                scene.simulation().entities().get_with_core(victim).map(|(actor, core)| (
-                    core.health().current(),
-                    crate::sim::movement::ground_pose::position_world_coord(&actor.position)
-                )),
+                scene
+                    .simulation()
+                    .entities()
+                    .get_with_core(victim)
+                    .map(|(actor, core)| (
+                        core.health().current(),
+                        crate::sim::movement::ground_pose::position_world_coord(&actor.position)
+                    )),
                 scene.simulation().entities().get(attacker).map(|actor| {
                     crate::sim::movement::ground_pose::position_world_coord(&actor.position)
                 }),
@@ -327,9 +333,8 @@ fn stock_captive_force_attack_death_reduces_overload_then_the_controller_settles
                     .simulation()
                     .entities()
                     .get_with_core(victim)
-                    .is_none_or(
-                        |(_, core)| core.health().current() == 0 && !core.status().is_object_alive()
-                    )
+                    .is_none_or(|(_, core)| core.health().current() == 0
+                        && !core.status().is_object_alive())
             );
             assert!(!scene.victims().contains(&victim));
             eprintln!(
@@ -474,9 +479,8 @@ fn stock_fatal_overload_releases_real_captives_and_retires_rings_and_sparks() {
                     .simulation()
                     .entities()
                     .get_with_core(scene.mind())
-                    .is_none_or(
-                        |(_, core)| core.health().current() == 0 && !core.status().is_object_alive()
-                    )
+                    .is_none_or(|(_, core)| core.health().current() == 0
+                        && !core.status().is_object_alive())
             );
             for &id in &scene.targets() {
                 let actor = scene.simulation().entities().get(id).unwrap();
@@ -565,7 +569,11 @@ fn internal_snapshot_continues_real_overload_links_rocking_and_next_pulse() {
     for _ in 0..70 {
         scene.step();
         restored.step();
-        let (live, live_core) = scene.simulation().entities().get_with_core(scene.mind()).unwrap();
+        let (live, live_core) = scene
+            .simulation()
+            .entities()
+            .get_with_core(scene.mind())
+            .unwrap();
         let (replay, replay_core) = restored
             .simulation()
             .entities()

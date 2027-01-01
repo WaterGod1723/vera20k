@@ -8,13 +8,12 @@ use super::{
     cell_guard_area_action_with, cell_harvest_order, cursor_owner, disarm_bomb_engineers,
     engineer_capture_orders, entry_orders, finish_order, friendly_ivans, garrison_entry_orders,
     healer_terrain_key_order, infantry_arm_attacks_with, infantry_c4_action_with,
-    infantry_garrisons_with, infiltrator_capture_orders, locked_move_cells,
-    lone_self_foot_release, lone_self_healer_guard,
-    move_click_command, object_action_answers_friendly, object_attack_click_command_with,
-    object_click_release, object_key_action_with, object_key_target, projected_order_selection,
-    push_move_flash, resolve_order_modifiers, selection_can_attack_move, self_answers_no_deploy,
-    self_click_command, self_detonates, stock_vehicle_thief_selects, terrain_forced,
-    unit_repair_branch_orders, vehicle_capture_action,
+    infantry_garrisons_with, infiltrator_capture_orders, locked_move_cells, lone_self_foot_release,
+    lone_self_healer_guard, move_click_command, object_action_answers_friendly,
+    object_attack_click_command_with, object_click_release, object_key_action_with,
+    object_key_target, projected_order_selection, push_move_flash, resolve_order_modifiers,
+    selection_can_attack_move, self_answers_no_deploy, self_click_command, self_detonates,
+    stock_vehicle_thief_selects, terrain_forced, unit_repair_branch_orders, vehicle_capture_action,
 };
 use crate::app::input::commands::{CommandBus, preferred_local_owner};
 use crate::app::input::dispatch::{
@@ -126,8 +125,8 @@ pub(super) fn head_release(
     {
         return Some(HeadRelease::Hook(release));
     }
-    let detonates = hover
-        .is_some_and(|target| self_detonates(sim, rules, current_objects, target.stable_id));
+    let detonates =
+        hover.is_some_and(|target| self_detonates(sim, rules, current_objects, target.stable_id));
     let trench = || {
         hover.is_some_and(|target| {
             cursor_owner(sim, rules, current_objects, target.stable_id)
@@ -240,7 +239,10 @@ pub enum ContextClick {
 /// When `select_friendly_clicks` is true, clicks on friendly units/structures
 /// fall through to the selection so the caller can treat them as selection
 /// clicks instead.
-#[allow(clippy::too_many_arguments, reason = "disjoint narrow borrows for context order")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "disjoint narrow borrows for context order"
+)]
 pub fn try_queue_context_order(
     config: &crate::app::config::Config,
     input: &mut MatchInputState,
@@ -376,7 +378,8 @@ impl OrderAccumulator {
     }
 
     fn retain_non_structure_from_units(&mut self, sim: &Simulation) {
-        let remaining: std::collections::BTreeSet<_> = self.selected_units.iter().copied().collect();
+        let remaining: std::collections::BTreeSet<_> =
+            self.selected_units.iter().copied().collect();
         self.selected_ids.retain(|id| {
             remaining.contains(id)
                 || sim
@@ -390,7 +393,10 @@ impl OrderAccumulator {
 /// [`try_queue_context_order`]: `true` when the dispatch consumed the click,
 /// `false` when the selection takes it, with `selects` set when DetermineAction
 /// answered Select or 0 ([`LeftRelease::Select`]).
-#[allow(clippy::too_many_arguments, reason = "disjoint narrow borrows for context order")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "disjoint narrow borrows for context order"
+)]
 fn queue_context_order(
     config: &crate::app::config::Config,
     input: &mut MatchInputState,
@@ -416,9 +422,9 @@ fn queue_context_order(
         ContextOrderTarget::ContactCell(cell) => cell,
     };
     let world_point = match target {
-        ContextOrderTarget::ScreenPoint(x, y) => {
-            Some(crate::app::input::camera::screen_point_to_world(input, x, y))
-        }
+        ContextOrderTarget::ScreenPoint(x, y) => Some(
+            crate::app::input::camera::screen_point_to_world(input, x, y),
+        ),
         ContextOrderTarget::Radar(_) | ContextOrderTarget::ContactCell(_) => None,
     };
     // Retail modifier map: Ctrl = force fire, Alt = force move,
@@ -538,9 +544,55 @@ fn dispatch_context_order_in_sim(
         Err(early) => return early,
     };
 
-    if let Some(early) =
-        dispatch_head_or_empty_selection(sim, &control, rules, overlay_registry, click, &resolved, &mut acc)
+    // Experimental neural command post: with own infantry/vehicles selected,
+    // clicking the player's AWACS or radar building toggles those units in the
+    // manual roster instead of issuing a move/selection click.
+    if resolved.modifier == OrderModifier::Normal
+        && resolved.order_mode == OrderMode::Move
+        && let Some(target) = resolved.hover.as_ref()
+        && matches!(
+            target.kind,
+            HoverTargetKind::FriendlyUnit | HoverTargetKind::FriendlyStructure
+        )
+        && own_neural_post(sim, rules, click.owner_id, target.stable_id)
     {
+        let unit_ids: Vec<u64> = acc
+            .selected_units
+            .iter()
+            .copied()
+            .filter(|id| {
+                sim.entities().get(*id).is_some_and(|entity| {
+                    entity.owner() == click.owner_id
+                        && matches!(
+                            entity.category(),
+                            EntityCategory::Infantry | EntityCategory::Unit
+                        )
+                        && sim.interner().resolve(entity.type_ref()) != "AWACS"
+                })
+            })
+            .collect();
+        if !unit_ids.is_empty() {
+            acc.queued.push(CommandEnvelope::new(
+                click.owner_id,
+                resolved.execute_tick,
+                Command::NeuralAssign {
+                    post_id: target.stable_id,
+                    unit_ids,
+                },
+            ));
+            return acc.take_finish(resolved.speaker_id, false);
+        }
+    }
+
+    if let Some(early) = dispatch_head_or_empty_selection(
+        sim,
+        &control,
+        rules,
+        overlay_registry,
+        click,
+        &resolved,
+        &mut acc,
+    ) {
         return early;
     }
 
@@ -594,6 +646,19 @@ fn dispatch_context_order_in_sim(
     )
 }
 
+fn own_neural_post(sim: &Simulation, rules: &RuleSet, owner: InternedId, id: u64) -> bool {
+    let Some(entity) = sim.entities().get(id) else {
+        return false;
+    };
+    if entity.owner() != owner {
+        return false;
+    }
+    let name = sim.interner().resolve(entity.type_ref());
+    name == "AWACS"
+        || (entity.category().is_structure()
+            && rules.object(name).is_some_and(|object| object.radar))
+}
+
 fn foot_shrouded(
     sim: &Simulation,
     rules: &RuleSet,
@@ -641,9 +706,9 @@ fn resolve_click_context(
         }
         // Radar653C6A asks What_Action for the tracker identity returned
         // by656750, never the tactical object at the camera-clamped cell.
-        ContextOrderTarget::Radar(target) => target
-            .tracker_hit
-            .and_then(|id| crate::app::input::entity_pick::hover_object_by_id(sim, id, &click.owner)),
+        ContextOrderTarget::Radar(target) => target.tracker_hit.and_then(|id| {
+            crate::app::input::entity_pick::hover_object_by_id(sim, id, &click.owner)
+        }),
         ContextOrderTarget::ContactCell(_) => None,
     };
     // Resolve a blip as ground before any object action or order can
@@ -883,24 +948,26 @@ fn dispatch_head_or_empty_selection(
                 fallback_consumed: false,
             });
         }
-        return Some(match berserk_selection_click(
-            sim,
-            rules,
-            &resolved.current_objects,
-            resolved.hover.as_ref(),
-            (resolved.target_rx, resolved.target_ry),
-            click.owner_id,
-        ) {
-            LeftRelease::Dispatch => ContextDispatchResult::Finish {
-                queued: std::mem::take(&mut acc.queued),
-                speaker_id: resolved.speaker_id,
-                rally_announce: acc.rally_announce,
-                planning_cell: None,
-                fallback_consumed: false,
+        return Some(
+            match berserk_selection_click(
+                sim,
+                rules,
+                &resolved.current_objects,
+                resolved.hover.as_ref(),
+                (resolved.target_rx, resolved.target_ry),
+                click.owner_id,
+            ) {
+                LeftRelease::Dispatch => ContextDispatchResult::Finish {
+                    queued: std::mem::take(&mut acc.queued),
+                    speaker_id: resolved.speaker_id,
+                    rally_announce: acc.rally_announce,
+                    planning_cell: None,
+                    fallback_consumed: false,
+                },
+                LeftRelease::Nothing => ContextDispatchResult::ConsumedNothing,
+                LeftRelease::Select => ContextDispatchResult::Select(true),
             },
-            LeftRelease::Nothing => ContextDispatchResult::ConsumedNothing,
-            LeftRelease::Select => ContextDispatchResult::Select(true),
-        });
+        );
     }
 
     None
@@ -1017,7 +1084,9 @@ fn dispatch_special_object_prefixes(
             target.stable_id,
         ) {
             acc.queued.extend(
-                order.map(|order| CommandEnvelope::new(click.owner_id, resolved.execute_tick, order)),
+                order.map(|order| {
+                    CommandEnvelope::new(click.owner_id, resolved.execute_tick, order)
+                }),
             );
             return Some(ContextDispatchResult::Finish {
                 queued: std::mem::take(&mut acc.queued),
@@ -1051,9 +1120,9 @@ fn dispatch_special_object_prefixes(
     {
         acc.consumed_attack_action = true;
         acc.queued.extend(
-            orders
-                .into_iter()
-                .map(|payload| CommandEnvelope::new(click.owner_id, resolved.execute_tick, payload)),
+            orders.into_iter().map(|payload| {
+                CommandEnvelope::new(click.owner_id, resolved.execute_tick, payload)
+            }),
         );
         acc.retain_non_structure_from_units(sim);
         if acc.selected_ids.is_empty() {
@@ -1203,21 +1272,24 @@ fn dispatch_attack_and_building_branches(
         (_, Some(id)) => TargetKind::Entity(id),
         _ => TargetKind::Cell(resolved.target_rx, resolved.target_ry),
     };
-    let enemy_object = resolved.hover.as_ref().is_some_and(|target| match target.kind {
-        HoverTargetKind::EnemyUnit => true,
-        // A campaign can give control without an outgoing alliance. Let
-        // the lone selected player-controlled building answer its own
-        // click before an armed building or garrison consumes the click
-        // through the enemy-object attack branch.
-        HoverTargetKind::EnemyStructure => {
-            resolved.current_objects.as_ref() != [target.stable_id]
-                || !sim
-                    .entities()
-                    .get(target.stable_id)
-                    .is_some_and(|entity| control.can_order(entity.owner()))
-        }
-        _ => false,
-    });
+    let enemy_object = resolved
+        .hover
+        .as_ref()
+        .is_some_and(|target| match target.kind {
+            HoverTargetKind::EnemyUnit => true,
+            // A campaign can give control without an outgoing alliance. Let
+            // the lone selected player-controlled building answer its own
+            // click before an armed building or garrison consumes the click
+            // through the enemy-object attack branch.
+            HoverTargetKind::EnemyStructure => {
+                resolved.current_objects.as_ref() != [target.stable_id]
+                    || !sim
+                        .entities()
+                        .get(target.stable_id)
+                        .is_some_and(|entity| control.can_order(entity.owner()))
+            }
+            _ => false,
+        });
     let cell_shot = resolved.force_fire && matches!(attack_target, TargetKind::Cell(..));
     let attack_dispatch = if resolved.force_fire
         || terrain_target.is_some()
@@ -1399,43 +1471,45 @@ fn dispatch_attack_and_building_branches(
             click.force_move_key,
         );
         acc.queued.extend(
-            orders
-                .into_iter()
-                .map(|command| CommandEnvelope::new(click.owner_id, resolved.execute_tick, command)),
+            orders.into_iter().map(|command| {
+                CommandEnvelope::new(click.owner_id, resolved.execute_tick, command)
+            }),
         );
         acc.rally_announce |= announce;
     }
 
     if structure_selected && mobile_count == 0 {
-        return Some(match building_selection_click(
-            sim,
-            rules,
-            overlay_registry,
-            &resolved.current_objects,
-            &acc.selected_ids,
-            click.owner_id,
-            resolved.hover.as_ref(),
-            hover_terrain,
-            (resolved.target_rx, resolved.target_ry),
-            resolved.modifier,
-            click.force_move_key,
-        ) {
-            BuildingClick::Select => ContextDispatchResult::Select(true),
-            BuildingClick::Nothing => ContextDispatchResult::ConsumedNothing,
-            BuildingClick::Orders(orders, announce) => {
-                acc.queued.extend(orders.into_iter().map(|command| {
-                    CommandEnvelope::new(click.owner_id, resolved.execute_tick, command)
-                }));
-                acc.rally_announce |= announce;
-                ContextDispatchResult::Finish {
-                    queued: std::mem::take(&mut acc.queued),
-                    speaker_id: resolved.speaker_id,
-                    rally_announce: acc.rally_announce,
-                    planning_cell: None,
-                    fallback_consumed: acc.consumed_attack_action,
+        return Some(
+            match building_selection_click(
+                sim,
+                rules,
+                overlay_registry,
+                &resolved.current_objects,
+                &acc.selected_ids,
+                click.owner_id,
+                resolved.hover.as_ref(),
+                hover_terrain,
+                (resolved.target_rx, resolved.target_ry),
+                resolved.modifier,
+                click.force_move_key,
+            ) {
+                BuildingClick::Select => ContextDispatchResult::Select(true),
+                BuildingClick::Nothing => ContextDispatchResult::ConsumedNothing,
+                BuildingClick::Orders(orders, announce) => {
+                    acc.queued.extend(orders.into_iter().map(|command| {
+                        CommandEnvelope::new(click.owner_id, resolved.execute_tick, command)
+                    }));
+                    acc.rally_announce |= announce;
+                    ContextDispatchResult::Finish {
+                        queued: std::mem::take(&mut acc.queued),
+                        speaker_id: resolved.speaker_id,
+                        rally_announce: acc.rally_announce,
+                        planning_cell: None,
+                        fallback_consumed: acc.consumed_attack_action,
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 
     None
@@ -1472,11 +1546,9 @@ fn dispatch_mobile_capability_prefixes(
             click.force_move_key,
         ) {
             consumed_building_action = true;
-            acc.queued.extend(
-                orders
-                    .into_iter()
-                    .map(|command| CommandEnvelope::new(click.owner_id, resolved.execute_tick, command)),
-            );
+            acc.queued.extend(orders.into_iter().map(|command| {
+                CommandEnvelope::new(click.owner_id, resolved.execute_tick, command)
+            }));
         }
         if consumed_building_action && acc.selected_units.is_empty() {
             return Err(ContextDispatchResult::Finish {
@@ -1506,11 +1578,9 @@ fn dispatch_mobile_capability_prefixes(
                     matches!(order, Command::CaptureBuilding { engineer_id, .. } if *engineer_id == id)
                 })
             });
-            acc.queued.extend(
-                orders
-                    .into_iter()
-                    .map(|command| CommandEnvelope::new(click.owner_id, resolved.execute_tick, command)),
-            );
+            acc.queued.extend(orders.into_iter().map(|command| {
+                CommandEnvelope::new(click.owner_id, resolved.execute_tick, command)
+            }));
             if !resolved.force_move || acc.selected_units.is_empty() {
                 return Err(ContextDispatchResult::Finish {
                     queued: std::mem::take(&mut acc.queued),
@@ -1544,9 +1614,9 @@ fn dispatch_mobile_capability_prefixes(
         consumed_building_action = true;
         consumed_entry_action = true;
         acc.queued.extend(
-            orders
-                .into_iter()
-                .map(|command| CommandEnvelope::new(click.owner_id, resolved.execute_tick, command)),
+            orders.into_iter().map(|command| {
+                CommandEnvelope::new(click.owner_id, resolved.execute_tick, command)
+            }),
         );
         if acc.selected_units.is_empty() {
             return Err(ContextDispatchResult::Finish {
@@ -1643,8 +1713,11 @@ fn dispatch_mobile_capability_prefixes(
             click.planning,
         )
     {
-        acc.queued
-            .push(CommandEnvelope::new(click.owner_id, resolved.execute_tick, cmd));
+        acc.queued.push(CommandEnvelope::new(
+            click.owner_id,
+            resolved.execute_tick,
+            cmd,
+        ));
         return Err(ContextDispatchResult::Finish {
             queued: std::mem::take(&mut acc.queued),
             speaker_id: resolved.speaker_id,
@@ -1736,8 +1809,11 @@ fn dispatch_mobile_capability_prefixes(
                         }
                     }
                 };
-                acc.queued
-                    .push(CommandEnvelope::new(click.owner_id, resolved.execute_tick, order));
+                acc.queued.push(CommandEnvelope::new(
+                    click.owner_id,
+                    resolved.execute_tick,
+                    order,
+                ));
             }
             return Err(ContextDispatchResult::Finish {
                 queued: std::mem::take(&mut acc.queued),
@@ -1758,7 +1834,14 @@ fn dispatch_mobile_capability_prefixes(
     let friendly_unit_action = clicked_friendly
         && resolved.hover.as_ref().is_some_and(|target| {
             cursor_owner(sim, rules, &resolved.current_objects, target.stable_id).is_some_and(
-                |id| object_action_answers_friendly(sim, &resolved.current_objects, id, target.stable_id),
+                |id| {
+                    object_action_answers_friendly(
+                        sim,
+                        &resolved.current_objects,
+                        id,
+                        target.stable_id,
+                    )
+                },
             )
         });
     if click.select_friendly_clicks
@@ -1769,13 +1852,11 @@ fn dispatch_mobile_capability_prefixes(
             || consumed_building_action
             || acc.consumed_attack_action)
     {
-        return Err(
-            if consumed_building_action || acc.consumed_attack_action {
-                acc.take_finish(resolved.speaker_id, false)
-            } else {
-                ContextDispatchResult::Select(!friendly_unit_action)
-            },
-        );
+        return Err(if consumed_building_action || acc.consumed_attack_action {
+            acc.take_finish(resolved.speaker_id, false)
+        } else {
+            ContextDispatchResult::Select(!friendly_unit_action)
+        });
     }
 
     Ok((consumed_entry_action, friendly_unit_action))
@@ -1797,7 +1878,6 @@ fn dispatch_mobile_ground_and_object_orders(
     friendly_unit_action: bool,
     mut acc: OrderAccumulator,
 ) -> ContextDispatchResult {
-
     // Alt over an object: Techno's force-move rung answers Move for a
     // player's controllable receiver (`0x007001E9..0x00700217`), so
     // nothing under the cursor is a target, and the object receiver
@@ -1900,9 +1980,7 @@ fn dispatch_mobile_ground_and_object_orders(
             OrderModifier::Shift => None,
         };
         // Entries already dispatched the release.
-        if !consumed_entry_action
-            && let Some(forced) = release_forced
-        {
+        if !consumed_entry_action && let Some(forced) = release_forced {
             // A selected building is a receiver as well: when it
             // owns the cursor, its own answer decides the release.
             match object_click_release(
@@ -2132,8 +2210,11 @@ fn dispatch_mobile_ground_and_object_orders(
                 }
             }
         };
-        acc.queued
-            .push(CommandEnvelope::new(click.owner_id, resolved.execute_tick, payload));
+        acc.queued.push(CommandEnvelope::new(
+            click.owner_id,
+            resolved.execute_tick,
+            payload,
+        ));
     }
 
     let fallback_consumed = acc.consumed_attack_action;

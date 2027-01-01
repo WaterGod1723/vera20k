@@ -29,6 +29,26 @@ fn idle(unit: &Own, commander_control: bool) -> bool {
             && matches!(unit.mission, Some(MissionType::Rescue | MissionType::Hunt))))
 }
 
+/// The unit whose current order a command replaces, for the commands the
+/// commander issues to its own mobile units.
+fn command_entity_id(command: &Command) -> Option<u64> {
+    match command {
+        Command::Move { entity_id, .. }
+        | Command::MoveToObject { entity_id, .. }
+        | Command::Stop { entity_id }
+        | Command::AttackMove { entity_id, .. }
+        | Command::Guard { entity_id, .. }
+        | Command::DeployMcv { entity_id }
+        | Command::ToggleInfantryDeploy { entity_id }
+        | Command::Scatter { entity_id }
+        | Command::MegaMission { entity_id, .. } => Some(*entity_id),
+        Command::Attack { attacker_id, .. }
+        | Command::PlantC4 { attacker_id, .. }
+        | Command::ForceAttackCell { attacker_id, .. } => Some(*attacker_id),
+        _ => None,
+    }
+}
+
 fn attack_move(entity_id: u64, cell: Cell) -> Command {
     Command::AttackMove {
         entity_id,
@@ -177,6 +197,25 @@ impl<'a> Orders<'a> {
             .map(|command| CommandEnvelope::new(self.owner, self.tick, command))
             .collect();
         self.publish(group);
+    }
+
+    /// Remove this think's existing orders for `units` so the experimental
+    /// neural defender layer can replace them without two commands racing.
+    pub(in crate::sim::vera_commander) fn drop_commands_for_units(
+        &mut self,
+        units: &BTreeSet<u64>,
+    ) {
+        for group in &mut self.groups {
+            group.retain(|envelope| {
+                command_entity_id(&envelope.payload).is_none_or(|id| !units.contains(&id))
+            });
+        }
+        self.groups.retain(|group| !group.is_empty());
+    }
+
+    /// Publish already validated neural-layer commands as one group.
+    pub(in crate::sim::vera_commander) fn push_neural(&mut self, commands: Vec<Command>) {
+        self.push(commands);
     }
 
     fn group_by_snapped_cell<'u>(

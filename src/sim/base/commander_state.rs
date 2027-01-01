@@ -811,6 +811,33 @@ pub struct OutpostRefinery {
     pub since: u32,
 }
 
+/// Serialized state of the experimental neural base-defense layer.
+///
+/// Kept as plain bits and integer records in `vera20k-sim-base` so match
+/// saves, snapshots and world hashing include every recurrent bit without
+/// making the low crate depend on the inference code. `hidden` is the GRU
+/// hidden vector as `f32` bit patterns; `targets` holds
+/// `(unit_id, target_id, frame_assigned)` rows for the trained switch cooldown.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NeuralDefenseState {
+    #[serde(default)]
+    pub hidden: Vec<u32>,
+    #[serde(default)]
+    pub targets: Vec<(u64, u64, u32)>,
+    /// Next frame a human player's neural command post may think again.
+    #[serde(default)]
+    pub next_think: u32,
+    /// The radar building acting as the human player's command post.
+    #[serde(default)]
+    pub post: Option<u64>,
+    /// The local defenders currently taken over by the neural layer.
+    #[serde(default)]
+    pub controlled: Vec<u64>,
+    /// Human player manually assigned defenders (empty = automatic).
+    #[serde(default)]
+    pub manual: Vec<u64>,
+}
+
 /// The commander's memory and plans, saved with its house.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CommanderState {
@@ -830,6 +857,9 @@ pub struct CommanderState {
     pub team: TeamCoordState,
     #[serde(default)]
     pub outpost_refinery: Option<OutpostRefinery>,
+    /// Experimental AWACS neural base-defense layer (`NeuralDefense=`).
+    #[serde(default)]
+    pub neural: NeuralDefenseState,
 }
 
 impl CommanderState {

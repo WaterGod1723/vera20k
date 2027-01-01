@@ -84,7 +84,50 @@ pub(crate) fn prepare(
             );
         }
     }
+    for &owner in sim.houses().order() {
+        if !sim.house_is_human_player(owner) {
+            continue;
+        }
+        let Some(house) = sim.houses().get(&owner) else {
+            continue;
+        };
+        let state = house.neural_post();
+        let Some(post_id) = state.post else {
+            continue;
+        };
+        if state.controlled.is_empty() {
+            continue;
+        }
+        let Some(mut from) = frame.object(post_id).map(|record| record.hud.center()) else {
+            continue;
+        };
+        from.z = from.z.wrapping_add(320);
+        // The experimental neural layer's own colour, distinct from Yuri's
+        // house-coloured mind-control links.
+        const NEURAL_LINK_RGB: [u8; 3] = [0, 220, 255];
+        let strokes = by_entity.entry(post_id).or_default();
+        for &unit_id in &state.controlled {
+            let Some(to) = frame.object(unit_id).map(|record| record.hud.center()) else {
+                continue;
+            };
+            append_line_strokes(strokes, from, to, NEURAL_LINK_RGB, wall_ms, view);
+        }
+    }
     by_entity
+}
+
+/// Whether `id` is the command post or a controlled unit of a human player's
+/// neural defense layer, so its presentation record must stay a line source.
+pub(crate) fn neural_link_endpoint(sim: &Simulation, id: u64) -> bool {
+    sim.houses().order().iter().any(|&owner| {
+        if !sim.house_is_human_player(owner) {
+            return false;
+        }
+        sim.houses().get(&owner).is_some_and(|house| {
+            let state = house.neural_post();
+            state.post == Some(id) || state.controlled.contains(&id)
+        })
+    })
 }
 
 /// Original704E40..705260: two opaque3x3 endpoint boxes, then32 solid1px

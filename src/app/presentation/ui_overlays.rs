@@ -35,6 +35,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct HudFacts {
     /// `ground_pose::object_location` on the live map.
     pub(crate) location: DriveCoord,
+    /// This object is the command post or a unit of the local human house's
+    /// experimental neural defense layer, so it keeps a line source.
+    neural_link: bool,
     empty_slots: EmptyPassengerSlots,
     /// What few objects have; `None` for an object with none of it.
     more: Option<Box<HudMore>>,
@@ -260,9 +263,16 @@ impl HudFacts {
         };
         Self {
             location,
+            neural_link: crate::app::presentation::control_links::neural_link_endpoint(sim, id),
             empty_slots: pips.empty_slots,
             more: (!more.is_empty()).then(|| Box::new(more)),
         }
+    }
+
+    /// Whether this object is an endpoint of the human player's neural
+    /// command post links.
+    pub(crate) fn neural_link(&self) -> bool {
+        self.neural_link
     }
 
     /// Only buildings have a foundation offset from their location.
@@ -802,8 +812,8 @@ pub(crate) fn module_status_anchor(
     };
     let observer_view = sim.session().is_observer_view();
     admitted_techno_observer(sim, entity, (!observer_view).then_some(player).flatten())?;
-    if let Some(viewer) = player
-        .filter(|viewer| !ignore_visibility && !observer_view && *viewer != entity.owner())
+    if let Some(viewer) =
+        player.filter(|viewer| !ignore_visibility && !observer_view && *viewer != entity.owner())
     {
         if !sim.fog().shows_objects_to(
             viewer,
@@ -821,9 +831,7 @@ pub(crate) fn module_status_anchor(
     if entity.seen.disguised_to_observer && object.is_none() {
         return None;
     }
-    if object
-        .is_some_and(|object| EntityCategory::from(object.category).is_structure())
-    {
+    if object.is_some_and(|object| EntityCategory::from(object.category).is_structure()) {
         return Some(BuildingBarGeometry::new(rules?, object?).first_pip(sx, sy));
     }
     let delta = object.map_or(0.0, |object| object.pixel_selection_bracket_delta as f32);
@@ -2047,7 +2055,10 @@ impl TechnoExtras {
             .shield_background
             .take()
             .filter(|pip| viewport.contains(pip));
-        self.teammate_bar = self.teammate_bar.take().filter(|bar| viewport.contains(bar));
+        self.teammate_bar = self
+            .teammate_bar
+            .take()
+            .filter(|bar| viewport.contains(bar));
         self.fills.retain(|pip| viewport.contains(pip));
         self.scale.retain(|pip| viewport.contains(pip));
         self.self_heal = self.self_heal.take().filter(|pip| viewport.contains(pip));
@@ -4845,25 +4856,50 @@ mod tests {
         let record = frame.object(building).expect("building record");
 
         // Following an enemy player hides enemy-only insignia and power-off markers.
-        assert!(!super::ares_insignia_visible(&sim, owner, Some(enemy), false));
+        assert!(!super::ares_insignia_visible(
+            &sim,
+            owner,
+            Some(enemy),
+            false
+        ));
         assert!(!super::power_off_marker_admitted(&sim, record));
 
         // Live-watch Observer Mode reveals both.
         assert!(sim.observe());
-        assert!(super::ares_insignia_visible(&sim, owner, Some(enemy), false));
+        assert!(super::ares_insignia_visible(
+            &sim,
+            owner,
+            Some(enemy),
+            false
+        ));
         assert!(super::power_off_marker_admitted(&sim, record));
 
         // Tabbing back to the enemy player restores player visibility.
         assert!(sim.follow_house(enemy));
-        assert!(!super::ares_insignia_visible(&sim, owner, Some(enemy), false));
+        assert!(!super::ares_insignia_visible(
+            &sim,
+            owner,
+            Some(enemy),
+            false
+        ));
         assert!(!super::power_off_marker_admitted(&sim, record));
 
         // Replay observer view uses the same observer visibility rules.
         sim.set_replay_observer(true);
-        assert!(super::ares_insignia_visible(&sim, owner, Some(enemy), false));
+        assert!(super::ares_insignia_visible(
+            &sim,
+            owner,
+            Some(enemy),
+            false
+        ));
         assert!(super::power_off_marker_admitted(&sim, record));
         sim.set_replay_observer(false);
-        assert!(!super::ares_insignia_visible(&sim, owner, Some(enemy), false));
+        assert!(!super::ares_insignia_visible(
+            &sim,
+            owner,
+            Some(enemy),
+            false
+        ));
         assert!(!super::power_off_marker_admitted(&sim, record));
     }
 
