@@ -19,6 +19,9 @@ from that file (or set `NeuralDefense=no` in a profile) to turn it off.
 - The layer removes this think's native orders for those units and replaces
   them with neural actions: `Attack` a selected enemy, `Move` in one of eight
   compass directions, or hold / walk back inside the `18`-cell defend circle.
+  A hold action issues `Guard` (Area Guard) rather than `Stop`, so the unit's
+  own auto-acquire keeps firing; a repeated `Attack` on the same target is not
+  re-sent every think, so it cannot reset the unit's mission and freeze it.
 - The mod stays in control of production, expansion, scouting and the field
   army. Units outside the leash keep their native orders.
 

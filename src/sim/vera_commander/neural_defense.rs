@@ -644,6 +644,7 @@ pub(crate) struct FriendlyUnit {
     pub target_id: Option<u64>,
     pub assigned_frame: Option<u32>,
     pub mission_moving: bool,
+    pub mission: Option<MissionType>,
     pub bucket: Bucket,
     pub value: f32,
 }
@@ -671,6 +672,7 @@ impl FriendlyUnit {
                 unit.mission,
                 Some(MissionType::Move | MissionType::AttackMove)
             ),
+            mission: unit.mission,
             bucket,
             value: model_value(profile),
         }
@@ -974,6 +976,7 @@ pub(crate) fn apply(
                 && !unit.deploy_transitioning
                 && !unit.invulnerable
                 && !orders.held(unit.id)
+                && state.post != Some(unit.id)
                 && if manual_mode {
                     manual.contains(&unit.id)
                 } else {
@@ -1038,7 +1041,12 @@ pub(crate) fn apply(
     for (i, unit) in friendlies.iter().enumerate() {
         let action = out.actions[i];
         if action == 0 {
-            // Noop: idle inside the defend circle; otherwise walk back into it.
+            // Noop: hold the defend circle. `Stop` would clear the unit's
+            // native auto-acquire and leave it standing while enemies shoot
+            // it; Area Guard cancels a previous neural Attack/Move while
+            // keeping the unit's own engagement AI. If it is already on
+            // Guard/Area Guard, leave it alone (re-issuing the mission every
+            // think also resets its target scan).
             if cell_distance(unit.cell, base) > DEFEND_CELLS + 1.0e-4 {
                 let dx = f32::from(unit.cell.0) - f32::from(base.0);
                 let dy = f32::from(unit.cell.1) - f32::from(base.1);
@@ -1053,15 +1061,31 @@ pub(crate) fn apply(
                     target_rx: dest.0,
                     target_ry: dest.1,
                 });
-            } else {
-                commands.push(Command::Stop { entity_id: unit.id });
+            } else if !matches!(
+                unit.mission,
+                Some(MissionType::Guard | MissionType::AreaGuard)
+            ) {
+                commands.push(Command::Guard {
+                    entity_id: unit.id,
+                    target: None,
+                });
             }
         } else if action <= enemies.len() {
             let target = &enemies[action - 1];
-            commands.push(Command::Attack {
-                attacker_id: unit.id,
-                target_id: target.id,
-            });
+            let same_target = previous
+                .get(&unit.id)
+                .is_some_and(|&(previous_target, _)| previous_target == target.id);
+            // Re-issuing the same Attack every think restarts the native
+            // mission and path and can freeze the defender in place. Keep
+            // the current mission as long as it is still attacking the same
+            // target; only a changed target (or an interrupted unit) needs a
+            // fresh order.
+            if !(same_target && unit.mission == Some(MissionType::Attack)) {
+                commands.push(Command::Attack {
+                    attacker_id: unit.id,
+                    target_id: target.id,
+                });
+            }
             let since = match previous.get(&unit.id) {
                 Some(&(previous_target, since)) if previous_target == target.id => since,
                 _ => frame,
@@ -1336,6 +1360,7 @@ mod tests {
             target_id: None,
             assigned_frame: None,
             mission_moving: false,
+            mission: None,
             bucket,
             value: 3.0,
         }
@@ -1779,16 +1804,23 @@ mod tests {
         let awacs = sim
             .spawn_object("AWACS", "Russians", 17, 16, 0, &rules)
             .unwrap();
-        sim.spawn_object("TANK", "Russians", 14, 16, 0, &rules)
+        let def_tank = sim
+            .spawn_object("TANK", "Russians", 14, 16, 0, &rules)
             .unwrap();
-        sim.spawn_object("TANK", "Americans", 25, 16, 0, &rules)
+        let enemy_tank = sim
+            .spawn_object("TANK", "Americans", 25, 16, 0, &rules)
             .unwrap();
 
         run_player_posts(&mut sim, &rules, &mut FrameEffects::default());
         let state = sim.houses()[&owner].neural_post();
         assert_eq!(state.post, Some(awacs));
         assert_eq!(state.hidden.len(), D);
-        assert_eq!(state.controlled.len(), 1);
+        assert_eq!(state.controlled, vec![def_tank]);
+        assert_eq!(
+            sim.entities().attack_target_of(def_tank),
+            Some(crate::sim::combat::TargetKind::Entity(enemy_tank)),
+            "the controlled defender actually received an attack order"
+        );
     }
 
     #[test]
@@ -1845,6 +1877,67 @@ mod tests {
         let state = sim.houses()[&owner].neural_post();
         assert_eq!(state.hidden.len(), D);
         assert_eq!(state.controlled, vec![tank]);
+    }
+
+    #[test]
+    fn human_radar_post_infantry_defenders_attack_visible_enemy() {
+        use crate::rules::ruleset::RuleSet;
+        use crate::sim::arena_fixture::{clear_ground_ini, rival_arena_with_size};
+        use crate::sim::world::FrameEffects;
+        let rules = RuleSet::from_ini(&clear_ground_ini(
+            "[Countries]\n0=Americans\n1=Russians\n\
+             [VehicleTypes]\n0=AWACS\n\
+             [AWACS]\nStrength=240\nCost=1500\nSight=12\nSpeed=11\nOwner=Americans,Russians\nUIName=NAME:AWACS\n\
+             [BuildingTypes]\n0=RADAR\n\
+             [RADAR]\nStrength=500\nCost=500\nRadar=yes\nOwner=Americans,Russians\nFoundation=2x2\n\
+             [InfantryTypes]\n0=GI\n\
+             [GI]\nStrength=125\nCost=200\nSight=5\nSpeed=4\nOwner=Americans,Russians\n\
+             Primary=M60\n\
+             [M60]\nDamage=15\nROF=20\nRange=4\nWarhead=SA\nProjectile=INVISIBLE\n\
+             [Warheads]\n0=SA\n\
+             [SA]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
+        ))
+        .unwrap();
+        let mut sim = rival_arena_with_size(&rules, 123, 64);
+        sim.intern_rule_type_ids(&rules);
+        sim.resolve_type_handles(&rules);
+        let owner = sim.interner().get("Russians").unwrap();
+        {
+            let house = sim.houses_mut_for_test().get_mut(&owner).unwrap();
+            house.set_is_human_for_test(true);
+            house.set_player_control_for_test(true);
+            house.set_base_center_for_test(Some((16, 16)));
+        }
+        sim.spawn_object("AWACS", "Russians", 17, 16, 0, &rules)
+            .unwrap();
+        let a = sim
+            .spawn_object("GI", "Russians", 14, 16, 0, &rules)
+            .unwrap();
+        let b = sim
+            .spawn_object("GI", "Russians", 15, 16, 0, &rules)
+            .unwrap();
+        for (x, y) in [(22, 18), (23, 17), (22, 17), (24, 16)] {
+            sim.spawn_object("GI", "Americans", x, y, 0, &rules)
+                .unwrap();
+        }
+        sim.spawn_object("RADAR", "Russians", 18, 16, 0, &rules)
+            .unwrap();
+        run_player_posts(&mut sim, &rules, &mut FrameEffects::default());
+        let state = sim.houses()[&owner].neural_post();
+        assert_eq!(state.controlled, vec![a, b]);
+        for id in [a, b] {
+            assert!(
+                sim.entities().attack_target_of(id).is_some(),
+                "infantry defender {id} was ordered to attack"
+            );
+            assert_ne!(
+                sim.entities().mission(id).map(|mission| mission.current()),
+                Some(crate::sim::mission::MissionId::from_known(
+                    MissionType::Stop
+                )),
+                "a controlled defender is never frozen with Stop"
+            );
+        }
     }
 
     #[test]
