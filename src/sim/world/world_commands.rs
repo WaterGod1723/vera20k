@@ -547,17 +547,34 @@ impl Simulation {
                 return Ok(());
             }
             let house = self.houses.get_mut(&owner).ok_or(CommandRefusal::Other)?;
-            let manual = match post {
-                Post::Defense => &mut house.neural_post_mut().manual,
-                Post::Attack => &mut house.neural_attack_mut().manual,
-            };
-            let all_assigned = valid.iter().all(|id| manual.contains(id));
-            if all_assigned {
-                manual.retain(|id| !valid.contains(id));
-            } else {
-                for id in valid {
-                    if !manual.contains(&id) {
-                        manual.push(id);
+            match post {
+                Post::Defense => {
+                    let manual = &mut house.neural_post_mut().manual;
+                    let all_assigned = valid.iter().all(|id| manual.contains(id));
+                    if all_assigned {
+                        manual.retain(|id| !valid.contains(id));
+                    } else {
+                        for id in valid {
+                            if !manual.contains(&id) {
+                                manual.push(id);
+                            }
+                        }
+                    }
+                }
+                Post::Attack => {
+                    let state = house.neural_attack_mut();
+                    state.suspended = false;
+                    state.next_think = 0;
+                    let manual = &mut state.manual;
+                    let all_assigned = valid.iter().all(|id| manual.contains(id));
+                    if all_assigned {
+                        manual.retain(|id| !valid.contains(id));
+                    } else {
+                        for id in valid {
+                            if !manual.contains(&id) {
+                                manual.push(id);
+                            }
+                        }
                     }
                 }
             }
@@ -587,12 +604,33 @@ impl Simulation {
             let house = self.houses.get_mut(&owner).ok_or(CommandRefusal::Other)?;
             let state = house.neural_attack_mut();
             let center = (*target_rx, *target_ry);
-            if state.center != Some(center) {
+            if state.center != Some(center) || state.suspended {
                 state.center = Some(center);
+                state.suspended = false;
                 state.hidden.clear();
                 state.targets.clear();
+                state.next_think = 0;
             }
             return Ok(());
+        }
+        // Experimental neural attack layer: Stop on the player's Attack
+        // Command Helicopter cancels the attack (releases its units and stops
+        // retaking them) while the ordinary Stop still applies to the heli.
+        if let Command::Stop { entity_id } = cmd
+            && let Some(owner) = self.interner.key_id(command_owner)
+            && self.substrate.entities.get(*entity_id).is_some_and(|entity| {
+                entity.owner() == owner
+                    && self.interner.resolve(entity.type_ref()) == "ATTACK_AWACS"
+            })
+            && self.houses.get(&owner).is_some_and(|house| house.is_human())
+            && let Some(state) = self.houses.get_mut(&owner).map(|h| h.neural_attack_mut())
+        {
+            state.suspended = true;
+            state.center = None;
+            state.manual.clear();
+            state.hidden.clear();
+            state.targets.clear();
+            state.next_think = 0;
         }
         let admitted = self.admit_and_decode_command(sender, command_owner, cmd, rules)?;
         let cmd = admitted.cmd.as_ref();

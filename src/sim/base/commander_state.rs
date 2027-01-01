@@ -859,6 +859,10 @@ pub struct NeuralAttackState {
     /// Player-designated attack centre; the helicopter's own cell when unset.
     #[serde(default)]
     pub center: Option<(u16, u16)>,
+    /// Player cancelled the attack (Stop on the helicopter); cleared by a new
+    /// attack centre or manual roster assignment.
+    #[serde(default)]
+    pub suspended: bool,
 }
 
 /// The commander's memory and plans, saved with its house.

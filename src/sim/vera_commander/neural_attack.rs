@@ -829,6 +829,21 @@ pub(crate) fn apply(
     let manual: std::collections::BTreeSet<u64> = state.manual.iter().copied().collect();
     let manual_mode = !manual.is_empty();
 
+    if state.suspended {
+        let mut released = Vec::new();
+        if state.post.is_some() {
+            let keep = std::collections::BTreeSet::new();
+            push_release_orders(view, &previous_controlled, &keep, &mut released);
+        }
+        state.hidden.clear();
+        state.targets.clear();
+        state.controlled.clear();
+        if !released.is_empty() {
+            orders.push_neural(released);
+        }
+        return false;
+    }
+
     let mut friendlies: Vec<(i32, super::neural_defense::FriendlyUnit)> = view
         .army()
         .filter(|unit| {
@@ -1279,6 +1294,53 @@ mod tests {
         assert!((rookie - 700.0 / 300.0).abs() < 1.0e-4);
         assert!((veteran - rookie * 2.0).abs() < 1.0e-4);
         assert!((elite - rookie * 3.0).abs() < 1.0e-4);
+    }
+
+    #[test]
+    fn stop_on_attack_helicopter_cancels_attack_until_new_center() {
+        use crate::sim::command::Command;
+        use crate::sim::world::FrameEffects;
+        let (mut sim, owner, post, tank, enemy) = attack_world();
+        let rules = attack_rules();
+        let mut effects = FrameEffects::default();
+        run_player_attack_posts(&mut sim, &rules, &mut effects);
+        assert!(sim.houses()[&owner].neural_attack().controlled.contains(&tank));
+
+        assert!(sim.apply_command(
+            "Russians",
+            &Command::Stop { entity_id: post },
+            Some(&rules),
+        ));
+        {
+            let state = sim.houses()[&owner].neural_attack();
+            assert!(state.suspended, "Stop marks the attack layer cancelled");
+            assert_eq!(state.center, None);
+            assert!(state.manual.is_empty());
+            assert_eq!(state.next_think, 0);
+        }
+        // Next frame releases controlled units back to Guard and does not
+        // retake them while the attack remains cancelled.
+        run_player_attack_posts(&mut sim, &rules, &mut effects);
+        let state = sim.houses()[&owner].neural_attack().clone();
+        assert!(state.suspended);
+        assert!(state.controlled.is_empty(), "cancelled layer releases units");
+        assert!(state.hidden.is_empty());
+        assert!(state.targets.is_empty());
+
+        // Designating a new attack centre resumes control.
+        assert!(sim.apply_command(
+            "Russians",
+            &Command::NeuralAttackCenter {
+                post_id: post,
+                target_rx: 30,
+                target_ry: 16,
+            },
+            Some(&rules),
+        ));
+        assert!(!sim.houses()[&owner].neural_attack().suspended);
+        run_player_attack_posts(&mut sim, &rules, &mut effects);
+        assert!(sim.houses()[&owner].neural_attack().controlled.contains(&tank));
+        let _ = enemy;
     }
 
     #[test]

@@ -122,7 +122,10 @@ an operational `ATTACK_AWACS` runs the trained attacker v15 cont1 policy every
 30 frames (2 seconds) for its local combat units:
 
 - **Attack centre:** with only the attack helicopter selected, click the map
-  to designate the attack centre. The default is the helicopter's current
+  to designate the attack centre. Select the helicopter and press **Stop**
+  (`S`) to cancel the attack: its units return to `Guard` and it stops taking
+  them over until a new attack centre is designated or a roster is assigned.
+  The default is the helicopter's current
   cell, and the centre is cleared when the helicopter is lost or sold. The
   centre is a player command (`Command::NeuralAttackCenter`) and is saved in
   `HouseState::neural_attack.center`.
