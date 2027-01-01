@@ -1,8 +1,11 @@
 # AWACS Command Helicopter
 
-The optional mod in [data/Mods/AWACS](../../data/Mods/AWACS) adds an unarmed
-early-warning command helicopter with a small simulation module
-(`rules.wasm`) that coordinates nearby combat vehicles.
+The optional mod in [data/Mods/AWACS](../../data/Mods/AWACS) adds two unarmed
+command helicopters: the early-warning `AWACS` with a small simulation module
+(`rules.wasm`) that coordinates nearby combat vehicles, and the
+`ATTACK_AWACS` Attack Command Helicopter that carries the neural attack layer
+in the game executable (select the helicopter alone and click the map to set
+its attack centre).
 
 ## What it does
 
@@ -38,6 +41,9 @@ radar dome (1 slow turn, with an asymmetric house-colour sweep stripe and rim
 beacon) every Foot body frame (`WalkRate=1`, `IdleRate=1`).
 
 ## Runtime files
+
+Both vehicles share the same art/model files but have separate rules and
+string entries (`ATTACK_AWACS` is the attack command helicopter). Runtime files:
 
 `mod.ini`, `rules.ini`, `art.ini`, `awacs-rules.ini`, `awacs-art.ini`,
 `strings.ini`, `strings.zh-CN.ini`, `AWACS.glb`, `AWACS.mask.png`,

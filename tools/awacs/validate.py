@@ -75,12 +75,15 @@ ART_KEYS = {
 STRINGS_EN = {
     "NAME:AWACS": "AWACS Command Helicopter",
     "STT:AWACS": "Early-warning command helicopter. Automatically directs idle combat vehicles within 10 cells against visible intruders and splits them across multiple threats. Friendly vehicles in range gain firepower and armour. Unarmed and lightly armoured; escort it with combat vehicles.",
+    "NAME:ATTACK_AWACS": "Attack Command Helicopter",
+    "STT:ATTACK_AWACS": "Attack command helicopter. Carries the neural attack model and directs nearby friendly combat units against enemy targets inside the attack centre. With only this helicopter selected, click the ground to set the attack centre. Unarmed and lightly armoured; escort it with combat vehicles.",
 }
 STRINGS_ZH = {
-    "NAME:AWACS": "预警指挥直升机",
-    "STT:AWACS": "预警指挥直升机。自动调度10格内待命的作战车辆迎击可见的入侵目标，面对多个威胁时会智能分配火力；范围内的己方车辆获得火力与装甲加成。自身没有武器且装甲薄弱，需要作战车辆护航。",
+    "NAME:AWACS": "\u9884\u8b66\u6307\u6325\u76f4\u5347\u673a",
+    "STT:AWACS": "\u9884\u8b66\u6307\u6325\u76f4\u5347\u673a\u3002\u81ea\u52a8\u8c03\u5ea610\u683c\u5185\u5f85\u547d\u7684\u4f5c\u6218\u8f66\u8f86\u8fce\u51fb\u53ef\u89c1\u7684\u5165\u4fb5\u76ee\u6807\uff0c\u9762\u5bf9\u591a\u4e2a\u5a01\u80c1\u65f6\u4f1a\u667a\u80fd\u5206\u914d\u706b\u529b\uff1b\u8303\u56f4\u5185\u7684\u5df1\u65b9\u8f66\u8f86\u83b7\u5f97\u706b\u529b\u4e0e\u88c5\u7532\u52a0\u6210\u3002\u81ea\u8eab\u6ca1\u6709\u6b66\u5668\u4e14\u88c5\u7532\u8584\u5f31\uff0c\u9700\u8981\u4f5c\u6218\u8f66\u8f86\u62a4\u822a\u3002",
+    "NAME:ATTACK_AWACS": "\u653b\u51fb\u6307\u6325\u76f4\u5347\u673a",
+    "STT:ATTACK_AWACS": "\u653b\u51fb\u6307\u6325\u76f4\u5347\u673a\u3002\u643a\u5e26\u653b\u51fb\u795e\u7ecf\u7f51\u7edc\u6a21\u578b\uff0c\u6307\u6325\u9644\u8fd1\u5df1\u65b9\u4f5c\u6218\u5355\u4f4d\u653b\u51fb\u6307\u5b9a\u653b\u51fb\u4e2d\u5fc3\u5185\u7684\u654c\u65b9\u76ee\u6807\uff1b\u4ec5\u9009\u4e2d\u8be5\u76f4\u5347\u673a\u65f6\u70b9\u51fb\u5730\u9762\u53ef\u6307\u5b9a\u653b\u51fb\u4e2d\u5fc3\u3002\u81ea\u8eab\u6ca1\u6709\u6b66\u5668\u4e14\u88c5\u7532\u8584\u5f31\uff0c\u9700\u8981\u4f5c\u6218\u8f66\u8f86\u62a4\u822a\u3002",
 }
-
 FORBIDDEN_UNIT_KEYS = {"Primary", "Secondary", "ElitePrimary", "EliteSecondary", "Radar"}
 FORBIDDEN_ART_KEYS = {"PrimaryFireFLH", "SecondaryFireFLH"}
 
@@ -471,21 +474,28 @@ def validate_mod(folder=DEFAULT_MOD, check_runtime=True):
     require(read_include_root(folder / "art.ini") == ["artmd.ini", "awacs-art.ini"], "art.ini include")
 
     rules = parse_ini(folder / "awacs-rules.ini")
-    require(rules.get("VehicleTypes", {}).get("AWACS") == "AWACS", "VehicleTypes entry")
-    unit = rules.get("AWACS", {})
-    for key, want in UNIT_KEYS.items():
-        require(unit.get(key) == want, "AWACS rules %s = %r, expected %r" % (key, unit.get(key), want))
-    for key in FORBIDDEN_UNIT_KEYS:
-        require(key not in unit, "AWACS must stay unarmed/support (found %s)" % key)
-    require(len(rules) == 2, "awacs-rules.ini must define only VehicleTypes and AWACS")
+    require(rules.get("VehicleTypes", {}).get("AWACS") == "AWACS", "VehicleTypes AWACS entry")
+    require(rules.get("VehicleTypes", {}).get("ATTACK_AWACS") == "ATTACK_AWACS", "VehicleTypes ATTACK_AWACS entry")
+    for type_name in ("AWACS", "ATTACK_AWACS"):
+        unit = rules.get(type_name, {})
+        for key, want in UNIT_KEYS.items():
+            if key == "UIName":
+                want = "NAME:" + type_name
+            if key == "Name" and type_name == "ATTACK_AWACS":
+                want = "Attack Command Helicopter"
+            require(unit.get(key) == want, "%s rules %s = %r, expected %r" % (type_name, key, unit.get(key), want))
+        for key in FORBIDDEN_UNIT_KEYS:
+            require(key not in unit, "%s must stay unarmed/support (found %s)" % (type_name, key))
+    require(len(rules) == 3, "awacs-rules.ini must define only VehicleTypes, AWACS and ATTACK_AWACS")
 
     art = parse_ini(folder / "awacs-art.ini")
-    require(set(art) == {"AWACS"}, "awacs-art.ini sections")
-    art_unit = art["AWACS"]
-    for key, want in ART_KEYS.items():
-        require(art_unit.get(key) == want, "AWACS art %s = %r, expected %r" % (key, art_unit.get(key), want))
-    for key in FORBIDDEN_ART_KEYS:
-        require(key not in art_unit, "AWACS art must not carry %s" % key)
+    require(set(art) == {"AWACS", "ATTACK_AWACS"}, "awacs-art.ini sections")
+    for type_name in ("AWACS", "ATTACK_AWACS"):
+        art_unit = art[type_name]
+        for key, want in ART_KEYS.items():
+            require(art_unit.get(key) == want, "%s art %s = %r, expected %r" % (type_name, key, art_unit.get(key), want))
+        for key in FORBIDDEN_ART_KEYS:
+            require(key not in art_unit, "%s art must not carry %s" % (type_name, key))
 
     for name, expected in (("strings.ini", STRINGS_EN), ("strings.zh-CN.ini", STRINGS_ZH)):
         raw = (folder / name).read_bytes()
